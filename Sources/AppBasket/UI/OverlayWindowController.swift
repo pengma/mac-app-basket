@@ -7,10 +7,18 @@ final class OverlayState: ObservableObject {
     @Published var searchText: String = ""
     @Published var openFolderID: UUID? = nil
     @Published var isAppearing: Bool = false
+    @Published var isJiggleMode: Bool = false
+    @Published var renamingApp: AppItem? = nil
+    @Published var uninstallingApp: AppItem? = nil
+    @Published var uninstallPermissionErrorApp: AppItem? = nil
 
     func resetTransientState() {
         searchText = ""
         openFolderID = nil
+        isJiggleMode = false
+        renamingApp = nil
+        uninstallingApp = nil
+        uninstallPermissionErrorApp = nil
     }
 }
 
@@ -70,7 +78,6 @@ final class OverlayWindowController {
     func show() {
         guard !isVisible else { return }
 
-        // Determine screen under mouse cursor
         let mouseLocation = NSEvent.mouseLocation
         let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
 
@@ -137,7 +144,17 @@ final class OverlayWindowController {
 
         p.onEscape = { [weak self] in
             guard let self else { return }
-            if self.state.openFolderID != nil {
+            if self.state.uninstallPermissionErrorApp != nil {
+                self.state.uninstallPermissionErrorApp = nil
+            } else if self.state.uninstallingApp != nil {
+                self.state.uninstallingApp = nil
+            } else if self.state.renamingApp != nil {
+                self.state.renamingApp = nil
+            } else if self.state.isJiggleMode {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    self.state.isJiggleMode = false
+                }
+            } else if self.state.openFolderID != nil {
                 withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
                     self.state.openFolderID = nil
                 }
@@ -174,7 +191,11 @@ final class OverlayWindowController {
     }
 
     func stepPage(delta: Int) {
-        guard state.openFolderID == nil, state.searchText.isEmpty else { return }
+        guard state.openFolderID == nil,
+              state.searchText.isEmpty,
+              state.renamingApp == nil,
+              state.uninstallingApp == nil,
+              state.uninstallPermissionErrorApp == nil else { return }
         let total = LayoutStore.shared.pages.count
         guard total > 1 else { return }
         let next = min(max(0, state.currentPage + delta), total - 1)

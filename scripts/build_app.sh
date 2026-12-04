@@ -39,6 +39,11 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh_CN</string>
+        <string>en</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>$BIN_NAME</string>
     <key>CFBundleIconFile</key>

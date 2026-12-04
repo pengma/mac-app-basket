@@ -17,6 +17,7 @@ struct AppBasketApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    private var permissionWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let store = LayoutStore.shared
@@ -41,6 +42,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             OverlayWindowController.shared.toggle()
         }
         hotkeyMgr.apply(option: store.config.shortcutOption)
+
+        // Automatically guide user on first launch if Input Monitoring isn't granted
+        PermissionManager.shared.refresh()
+        if !PermissionManager.shared.hasInputMonitoring && !store.config.hasShownPermissionGuide {
+            store.config.hasShownPermissionGuide = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.openPermissionGuide()
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -57,9 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        let entries = LayoutStore.shared.pages
+        let store = LayoutStore.shared
+        let entries = store.pages
             .flatMap { $0 }
-            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            .sorted { store.displayName(for: $0).localizedStandardCompare(store.displayName(for: $1)) == .orderedAscending }
 
         let folderIcon = menuIcon(from: NSWorkspace.shared.icon(for: .folder))
 
@@ -72,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 folderItem.image = folderIcon
                 let submenu = NSMenu(title: folder.name)
                 let sortedApps = folder.apps.sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                    store.displayName(for: $0).localizedStandardCompare(store.displayName(for: $1)) == .orderedAscending
                 }
                 for app in sortedApps {
                     submenu.addItem(makeAppMenuItem(for: app))
@@ -86,7 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeAppMenuItem(for app: AppItem) -> NSMenuItem {
-        let item = NSMenuItem(title: app.name, action: #selector(launchFromDockMenu(_:)), keyEquivalent: "")
+        let title = LayoutStore.shared.displayName(for: app)
+        let item = NSMenuItem(title: title, action: #selector(launchFromDockMenu(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = app.bundlePath
         let rawIcon = IconCache.shared.icon(for: app.bundlePath)
@@ -118,12 +130,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "打开 App Basket", action: #selector(openLaunchpad), keyEquivalent: "")
-        menu.addItem(withTitle: "设置...", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: L10n.openAppBasket, action: #selector(openLaunchpad), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.settings, action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: L10n.permissionsGuide, action: #selector(openPermissionGuide), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "重新扫描应用", action: #selector(rescanApps), keyEquivalent: "r")
+        menu.addItem(withTitle: L10n.rescanApps, action: #selector(rescanApps), keyEquivalent: "r")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "退出 App Basket", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: L10n.quitAppBasket, action: #selector(quitApp), keyEquivalent: "q")
 
         for menuItem in menu.items {
             menuItem.target = self
@@ -138,15 +151,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let hosting = NSHostingController(rootView: SettingsView(store: LayoutStore.shared))
+            let hosting = NSHostingController(
+                rootView: SettingsView(
+                    store: LayoutStore.shared,
+                    onOpenPermissionGuide: { [weak self] in
+                        self?.openPermissionGuide()
+                    }
+                )
+            )
             let window = NSWindow(contentViewController: hosting)
-            window.title = "App Basket 设置"
+            window.title = L10n.settingsTitle
             window.styleMask = [.titled, .closable]
             window.center()
             window.isReleasedWhenClosed = false
             settingsWindow = window
         }
         settingsWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func openPermissionGuide() {
+        if permissionWindow == nil {
+            let hosting = NSHostingController(
+                rootView: PermissionGuideView(
+                    permManager: PermissionManager.shared,
+                    onClose: { [weak self] in
+                        self?.permissionWindow?.close()
+                    }
+                )
+            )
+            let window = NSWindow(contentViewController: hosting)
+            window.title = L10n.permissionsTitle
+            window.styleMask = [.titled, .closable]
+            window.center()
+            window.isReleasedWhenClosed = false
+            permissionWindow = window
+        }
+        permissionWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 

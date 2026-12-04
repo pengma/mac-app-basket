@@ -15,6 +15,7 @@ final class LayoutStore: ObservableObject {
         }
     }
 
+    private var allScannedByPath: [String: AppItem] = [:]
     private let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -48,11 +49,92 @@ final class LayoutStore: ObservableObject {
     }
 
     func saveLayout() {
-        // Remove empty pages except keep at least 1
         pages = pages.filter { !$0.isEmpty }
         if pages.isEmpty { pages = [[]] }
         guard let data = try? JSONEncoder().encode(pages) else { return }
         try? data.write(to: layoutFileURL, options: .atomic)
+    }
+
+    // MARK: - Display Names & Custom Renaming
+
+    func displayName(for app: AppItem) -> String {
+        if let custom = config.customNames[app.bundlePath], !custom.isEmpty {
+            return custom
+        }
+        return app.name
+    }
+
+    func displayName(for entry: GridEntry) -> String {
+        switch entry {
+        case .app(let app):
+            return displayName(for: app)
+        case .folder(let folder):
+            return folder.name
+        }
+    }
+
+    func renameApp(_ app: AppItem, to newName: String?) {
+        let trimmed = newName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || trimmed == app.name {
+            config.customNames.removeValue(forKey: app.bundlePath)
+        } else {
+            config.customNames[app.bundlePath] = trimmed
+        }
+        objectWillChange.send()
+    }
+
+    // MARK: - Hide / Unhide / Uninstall
+
+    func hideApp(_ app: AppItem) {
+        config.hiddenBundlePaths.insert(app.bundlePath)
+        removeAppFromPages(bundlePath: app.bundlePath)
+        saveLayout()
+    }
+
+    func unhideApp(bundlePath: String) {
+        config.hiddenBundlePaths.remove(bundlePath)
+        rescanApps(preserveLayout: true)
+    }
+
+    func unhideAllApps() {
+        config.hiddenBundlePaths.removeAll()
+        rescanApps(preserveLayout: true)
+    }
+
+    func hiddenApps() -> [AppItem] {
+        config.hiddenBundlePaths
+            .compactMap { allScannedByPath[$0] }
+            .sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending }
+    }
+
+    func removeAppPermanently(bundlePath: String) {
+        config.hiddenBundlePaths.remove(bundlePath)
+        config.customNames.removeValue(forKey: bundlePath)
+        allScannedByPath.removeValue(forKey: bundlePath)
+        removeAppFromPages(bundlePath: bundlePath)
+        saveLayout()
+    }
+
+    private func removeAppFromPages(bundlePath: String) {
+        for pIdx in pages.indices {
+            var newPage: [GridEntry] = []
+            for entry in pages[pIdx] {
+                switch entry {
+                case .app(let app):
+                    if app.bundlePath != bundlePath {
+                        newPage.append(.app(app))
+                    }
+                case .folder(var folder):
+                    folder.apps.removeAll { $0.bundlePath == bundlePath }
+                    if folder.apps.count == 1 {
+                        newPage.append(.app(folder.apps[0]))
+                    } else if folder.apps.count > 1 {
+                        newPage.append(.folder(folder))
+                    }
+                }
+            }
+            pages[pIdx] = newPage
+        }
     }
 
     // MARK: - Load & Sync
@@ -71,19 +153,24 @@ final class LayoutStore: ObservableObject {
     func rescanApps(preserveLayout: Bool = true) {
         let (mainApps, utilityApps) = AppScanner.scanAllApps()
         let allScanned = mainApps + utilityApps
-        let scannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
+        allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
+
+        let hidden = config.hiddenBundlePaths
+        let visibleMain = mainApps.filter { !hidden.contains($0.bundlePath) }
+        let visibleUtilities = utilityApps.filter { !hidden.contains($0.bundlePath) }
+        let visibleAll = visibleMain + visibleUtilities
+        let visibleByPath = Dictionary(uniqueKeysWithValues: visibleAll.map { ($0.bundlePath, $0) })
 
         if !preserveLayout || pages.isEmpty {
-            var entries: [GridEntry] = mainApps.map { .app($0) }
-            if !utilityApps.isEmpty {
-                entries.append(.folder(FolderItem(name: "实用工具", apps: utilityApps)))
+            var entries: [GridEntry] = visibleMain.map { .app($0) }
+            if !visibleUtilities.isEmpty {
+                entries.append(.folder(FolderItem(name: L10n.utilitiesFolder, apps: visibleUtilities)))
             }
             pages = chunk(entries, capacity: config.gridDensity.pageCapacity)
             saveLayout()
             return
         }
 
-        // Preserve existing order & folders, update app metadata, prune deleted apps
         var existingPaths = Set<String>()
         var updatedPages: [[GridEntry]] = []
 
@@ -92,14 +179,14 @@ final class LayoutStore: ObservableObject {
             for entry in page {
                 switch entry {
                 case .app(let app):
-                    if let fresh = scannedByPath[app.bundlePath] {
+                    if let fresh = visibleByPath[app.bundlePath] {
                         newPage.append(.app(fresh))
                         existingPaths.insert(fresh.bundlePath)
                     }
                 case .folder(var folder):
                     var freshApps: [AppItem] = []
                     for app in folder.apps {
-                        if let fresh = scannedByPath[app.bundlePath] {
+                        if let fresh = visibleByPath[app.bundlePath] {
                             freshApps.append(fresh)
                             existingPaths.insert(fresh.bundlePath)
                         }
@@ -117,8 +204,7 @@ final class LayoutStore: ObservableObject {
             }
         }
 
-        // Append newly discovered apps
-        let newApps = allScanned.filter { !existingPaths.contains($0.bundlePath) }
+        let newApps = visibleAll.filter { !existingPaths.contains($0.bundlePath) }
         let capacity = config.gridDensity.pageCapacity
         for app in newApps {
             if updatedPages.isEmpty {
@@ -159,7 +245,7 @@ final class LayoutStore: ObservableObject {
         return result
     }
 
-    // MARK: - Search
+    // MARK: - Search & Folders Query
 
     func searchApps(query: String) -> [AppItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,9 +255,11 @@ final class LayoutStore: ObservableObject {
             for entry in page {
                 switch entry {
                 case .app(let app):
-                    if app.matches(q) { results.append(app) }
+                    if app.matches(q, customName: config.customNames[app.bundlePath]) {
+                        results.append(app)
+                    }
                 case .folder(let folder):
-                    for app in folder.apps where app.matches(q) {
+                    for app in folder.apps where app.matches(q, customName: config.customNames[app.bundlePath]) {
                         results.append(app)
                     }
                 }
@@ -180,7 +268,19 @@ final class LayoutStore: ObservableObject {
         return results
     }
 
-    // MARK: - Drag, Reorder & Folder Operations
+    func allFolders() -> [FolderItem] {
+        var result: [FolderItem] = []
+        for page in pages {
+            for entry in page {
+                if case .folder(let folder) = entry {
+                    result.append(folder)
+                }
+            }
+        }
+        return result
+    }
+
+    // MARK: - Drag, Move, Reorder & Folder Operations
 
     func findLocation(ofEntryID id: String) -> (page: Int, index: Int)? {
         for (pIdx, page) in pages.enumerated() {
@@ -198,12 +298,10 @@ final class LayoutStore: ObservableObject {
         let entry = pages[source.page].remove(at: source.index)
         var destIdx = max(0, min(targetIndex, pages[targetPage].count))
         if source.page == targetPage && source.index < destIdx {
-            // already removed earlier element
             destIdx = min(destIdx, pages[targetPage].count)
         }
         pages[targetPage].insert(entry, at: destIdx)
 
-        // Overflow handling if targetPage exceeds capacity
         let cap = config.gridDensity.pageCapacity
         if pages[targetPage].count > cap {
             let overflow = pages[targetPage].removeLast()
@@ -216,22 +314,52 @@ final class LayoutStore: ObservableObject {
         saveLayout()
     }
 
-    func moveEntryToAdjacentPage(id: String, delta: Int) {
-        guard let source = findLocation(ofEntryID: id) else { return }
-        let destPage = source.page + delta
-        guard destPage >= 0 else { return }
+    /// Moves an entry (app or folder) to a specific page index (or creates a new page if targetPage >= pages.count).
+    func moveEntry(id: String, toPage targetPage: Int) {
+        guard let source = findLocation(ofEntryID: id), targetPage >= 0 else { return }
+        if source.page == targetPage && targetPage < pages.count { return }
+
         let entry = pages[source.page].remove(at: source.index)
-        if destPage >= pages.count {
+        if targetPage >= pages.count {
             pages.append([entry])
         } else {
             let cap = config.gridDensity.pageCapacity
-            pages[destPage].append(entry)
-            if pages[destPage].count > cap {
-                let overflow = pages[destPage].removeLast()
+            pages[targetPage].append(entry)
+            if pages[targetPage].count > cap {
+                let overflow = pages[targetPage].removeLast()
                 pages.append([overflow])
             }
         }
         saveLayout()
+    }
+
+    /// Moves an app (from top-level grid or another folder) into a target folder.
+    func moveApp(_ app: AppItem, toFolder targetFolderID: UUID) {
+        // First ensure target folder exists and doesn't already contain app
+        guard let targetFolder = folder(withID: targetFolderID),
+              !targetFolder.apps.contains(where: { $0.bundlePath == app.bundlePath }) else { return }
+
+        // Remove app from wherever it currently lives
+        removeAppFromPages(bundlePath: app.bundlePath)
+
+        // Append into target folder
+        for pIdx in pages.indices {
+            for eIdx in pages[pIdx].indices {
+                if case .folder(var f) = pages[pIdx][eIdx], f.id == targetFolderID {
+                    f.apps.append(app)
+                    pages[pIdx][eIdx] = .folder(f)
+                    saveLayout()
+                    return
+                }
+            }
+        }
+    }
+
+    func moveEntryToAdjacentPage(id: String, delta: Int) {
+        guard let source = findLocation(ofEntryID: id) else { return }
+        let destPage = source.page + delta
+        guard destPage >= 0 else { return }
+        moveEntry(id: id, toPage: destPage)
     }
 
     func combineAppsIntoFolder(sourceAppID: String, targetEntryID: String) {
@@ -242,9 +370,8 @@ final class LayoutStore: ObservableObject {
 
         switch pages[dstLoc.page][dstLoc.index] {
         case .app(let dstApp):
-            let newFolder = FolderItem(name: "新建文件夹", apps: [dstApp, srcApp])
+            let newFolder = FolderItem(name: L10n.newFolder, apps: [dstApp, srcApp])
             pages[dstLoc.page][dstLoc.index] = .folder(newFolder)
-            // Remove source app (adjust index if same page)
             if let freshSrc = findLocation(ofEntryID: sourceAppID) {
                 pages[freshSrc.page].remove(at: freshSrc.index)
             }
@@ -295,23 +422,6 @@ final class LayoutStore: ObservableObject {
                     } else {
                         pages.append([.app(app)])
                     }
-                    saveLayout()
-                    return
-                }
-            }
-        }
-    }
-
-    func moveAppInFolder(folderID: UUID, from sourceIndex: Int, to destIndex: Int) {
-        for pIdx in pages.indices {
-            for eIdx in pages[pIdx].indices {
-                if case .folder(var folder) = pages[pIdx][eIdx], folder.id == folderID {
-                    guard sourceIndex >= 0, sourceIndex < folder.apps.count,
-                          destIndex >= 0, destIndex < folder.apps.count,
-                          sourceIndex != destIndex else { return }
-                    let item = folder.apps.remove(at: sourceIndex)
-                    folder.apps.insert(item, at: destIndex)
-                    pages[pIdx][eIdx] = .folder(folder)
                     saveLayout()
                     return
                 }

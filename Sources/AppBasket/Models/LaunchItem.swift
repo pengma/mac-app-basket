@@ -9,9 +9,12 @@ struct AppItem: Identifiable, Codable, Hashable {
     let bundleIdentifier: String
     var category: String?
 
-    func matches(_ query: String) -> Bool {
+    func matches(_ query: String, customName: String? = nil) -> Bool {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return true }
+        if let customName, customName.lowercased().contains(q) {
+            return true
+        }
         return name.lowercased().contains(q)
             || englishName.lowercased().contains(q)
             || bundleIdentifier.lowercased().contains(q)
@@ -63,7 +66,7 @@ enum ShortcutOption: String, Codable, CaseIterable, Identifiable {
         case .optionSpace: return "Option (⌥) + Space"
         case .f4: return "F4"
         case .commandShiftL: return "Command (⌘) + Shift + L"
-        case .none: return "关闭快捷键"
+        case .none: return L10n.shortcutNone
         }
     }
 }
@@ -95,17 +98,34 @@ enum GridDensity: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .spacious: return "宽松 (6 × 4)"
-        case .classic: return "经典 (7 × 5)"
-        case .compact: return "紧凑 (8 × 5)"
+        case .spacious: return L10n.densitySpacious
+        case .classic: return L10n.densityClassic
+        case .compact: return L10n.densityCompact
         }
     }
 }
 
 struct PinchPadConfig: Codable, Equatable {
     var enableTrackpadPinch: Bool = true
-    var pinchSensitivity: Double = 0.72 // 0.3 (less sensitive) ... 1.0 (very sensitive)
+    var pinchSensitivity: Double = 0.72
     var shortcutOption: ShortcutOption = .optionSpace
     var gridDensity: GridDensity = .classic
     var showDockIcon: Bool = true
+    var hiddenBundlePaths: Set<String> = []
+    var customNames: [String: String] = [:]
+    var hasShownPermissionGuide: Bool = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enableTrackpadPinch = try c.decodeIfPresent(Bool.self, forKey: .enableTrackpadPinch) ?? true
+        pinchSensitivity = try c.decodeIfPresent(Double.self, forKey: .pinchSensitivity) ?? 0.72
+        shortcutOption = try c.decodeIfPresent(ShortcutOption.self, forKey: .shortcutOption) ?? .optionSpace
+        gridDensity = try c.decodeIfPresent(GridDensity.self, forKey: .gridDensity) ?? .classic
+        showDockIcon = try c.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? true
+        hiddenBundlePaths = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenBundlePaths) ?? []
+        customNames = try c.decodeIfPresent([String: String].self, forKey: .customNames) ?? [:]
+        hasShownPermissionGuide = try c.decodeIfPresent(Bool.self, forKey: .hasShownPermissionGuide) ?? false
+    }
 }

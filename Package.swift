@@ -17,7 +17,9 @@ let package = Package(
                 .linkedFramework("Cocoa"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("IOKit"),
+                .linkedFramework("ApplicationServices")
             ]
         )
     ]
