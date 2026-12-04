@@ -97,7 +97,15 @@ final class PermissionManager: ObservableObject {
     }
 
     func openFullDiskAccessSettings() {
+        // Trigger a real TCC-protected directory probe so macOS may register the app in TCC logs
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        _ = try? FileManager.default.contentsOfDirectory(atPath: "\(home)/Library/Mail")
+        _ = try? Data(contentsOf: URL(fileURLWithPath: "\(home)/Library/Safari/Bookmarks.plist"))
         openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+    }
+
+    func revealAppBundleInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
     func openTrackpadSettings() {

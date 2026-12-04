@@ -57,6 +57,10 @@ struct PermissionGuideView: View {
                     subtitle: L10n.permAppManagementDesc,
                     granted: permManager.hasFullDiskAccess,
                     buttonTitle: L10n.goToSettings,
+                    secondaryButtonTitle: L10n.showInFinder,
+                    secondaryAction: {
+                        permManager.revealAppBundleInFinder()
+                    },
                     action: {
                         permManager.openFullDiskAccessSettings()
                     }
@@ -108,6 +112,8 @@ struct PermissionGuideView: View {
         subtitle: String,
         granted: Bool?,
         buttonTitle: String,
+        secondaryButtonTitle: String? = nil,
+        secondaryAction: (() -> Void)? = nil,
         action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 12) {
@@ -140,8 +146,15 @@ struct PermissionGuideView: View {
 
             Spacer(minLength: 8)
 
-            Button(buttonTitle, action: action)
-                .controlSize(.small)
+            VStack(alignment: .trailing, spacing: 5) {
+                Button(buttonTitle, action: action)
+                    .controlSize(.small)
+                if let secondaryButtonTitle, let secondaryAction {
+                    Button(secondaryButtonTitle, action: secondaryAction)
+                        .controlSize(.mini)
+                        .buttonStyle(.link)
+                }
+            }
         }
         .padding(12)
         .background(

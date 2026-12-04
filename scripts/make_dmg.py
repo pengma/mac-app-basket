@@ -73,8 +73,21 @@ def rr_sp_entry() -> bytes:
     return b"SP" + struct.pack("BBBB", 7, 1, 0xBE, 0xEF) + b"\x00"
 
 
+def rr_rr_entry(flags: int) -> bytes:
+    return b"RR" + struct.pack("BBB", 5, 1, flags)
+
+
+def rr_er_entry() -> bytes:
+    ext_id = b"RRIP_1991A"
+    ext_des = b"THE ROCK RIDGE INTERCHANGE PROTOCOL PROVIDES SUPPORT FOR POSIX FILE SYSTEM SEMANTICS"
+    ext_src = b"PLEASE CONTACT DISC PUBLISHER FOR SPECIFICATION SOURCE."
+    length = 8 + len(ext_id) + len(ext_des) + len(ext_src)
+    return b"ER" + struct.pack("BBBBBB", length, 1, len(ext_id), len(ext_des), len(ext_src), 1) + ext_id + ext_des + ext_src
+
+
 def rr_px_entry(mode: int, nlink: int, inode: int) -> bytes:
-    return b"PX" + struct.pack("BB", 44, 1) + both32(mode) + both32(nlink) + both32(0) + both32(0) + both32(inode)
+    # 36-byte RRIP 1.10/1.12 PX record (universally supported by macOS cd9660)
+    return b"PX" + struct.pack("BB", 36, 1) + both32(mode) + both32(nlink) + both32(0) + both32(0)
 
 
 def rr_nm_entry(name: str) -> bytes:
@@ -220,24 +233,27 @@ def pack_dir_records(node: Node, dt: datetime.datetime) -> bytes:
             out.extend(b"\x00" * rem)
         out.extend(rec)
 
-    # "." entry
-    dot_su = (rr_sp_entry() if node.parent is node else b"") + rr_px_entry(node.mode, 2, node.inode)
+    # "." entry (root includes mandatory SP + RR + ER so macOS cd9660 activates Rock Ridge!)
+    if node.parent is node:
+        dot_su = rr_sp_entry() + rr_rr_entry(0x01) + rr_px_entry(node.mode, 2, node.inode) + rr_er_entry()
+    else:
+        dot_su = rr_rr_entry(0x01) + rr_px_entry(node.mode, 2, node.inode)
     append_rec(make_dir_record(node.lba, node.size, dt, 0x02, b"\x00", dot_su))
 
     # ".." entry
     parent = node.parent or node
-    dotdot_su = rr_px_entry(parent.mode, 2, parent.inode)
+    dotdot_su = rr_rr_entry(0x01) + rr_px_entry(parent.mode, 2, parent.inode)
     append_rec(make_dir_record(parent.lba, parent.size, dt, 0x02, b"\x01", dotdot_su))
 
     for ch in node.children:
         if ch.is_dir:
-            su = rr_px_entry(ch.mode, 2, ch.inode) + rr_nm_entry(ch.name)
+            su = rr_rr_entry(0x09) + rr_px_entry(ch.mode, 2, ch.inode) + rr_nm_entry(ch.name)
             append_rec(make_dir_record(ch.lba, ch.size, dt, 0x02, ch.iso_name, su))
         elif ch.is_symlink:
-            su = rr_px_entry(ch.mode, 1, ch.inode) + rr_nm_entry(ch.name) + rr_sl_entry(ch.link_target)
+            su = rr_rr_entry(0x0D) + rr_px_entry(ch.mode, 1, ch.inode) + rr_nm_entry(ch.name) + rr_sl_entry(ch.link_target)
             append_rec(make_dir_record(0, 0, dt, 0x00, ch.iso_name, su))
         else:
-            su = rr_px_entry(ch.mode, 1, ch.inode) + rr_nm_entry(ch.name)
+            su = rr_rr_entry(0x09) + rr_px_entry(ch.mode, 1, ch.inode) + rr_nm_entry(ch.name)
             append_rec(make_dir_record(ch.lba, ch.size, dt, 0x00, ch.iso_name, su))
 
     if len(out) == 0:
