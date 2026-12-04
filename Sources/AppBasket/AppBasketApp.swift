@@ -360,10 +360,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             )
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.settingsTitle
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true
-            window.isOpaque = false
-            window.backgroundColor = .clear
+            window.isMovableByWindowBackground = true
             window.center()
             window.isReleasedWhenClosed = false
             settingsWindow = window
@@ -385,10 +384,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             )
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.permissionsTitle
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true
-            window.isOpaque = false
-            window.backgroundColor = .clear
+            window.isMovableByWindowBackground = true
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self

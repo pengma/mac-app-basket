@@ -72,7 +72,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 32)
             .padding(.bottom, 8)
 
             Divider()

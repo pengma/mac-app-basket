@@ -242,22 +242,15 @@ final class LayoutStore: ObservableObject {
     // MARK: - Load & Sync
 
     func loadOrInitializeLayout() {
-        let currentDefaultFoldersVersion = 2
         if let data = try? Data(contentsOf: layoutFileURL),
            let savedPages = try? JSONDecoder().decode([[GridEntry]].self, from: data),
            !savedPages.isEmpty {
             self.pages = savedPages
-            if config.defaultFoldersVersion < currentDefaultFoldersVersion {
-                config.hasMigratedDefaultFolders = true
-                config.defaultFoldersVersion = currentDefaultFoldersVersion
-                // Rebuild default folders (Utilities + Voice Memos, Other, Games) cleanly
-                rescanApps(preserveLayout: false)
-            } else {
-                rescanApps(preserveLayout: true)
-            }
+            // Always preserve user's existing layout & folders across DMG upgrades
+            rescanApps(preserveLayout: true)
         } else {
             config.hasMigratedDefaultFolders = true
-            config.defaultFoldersVersion = currentDefaultFoldersVersion
+            config.defaultFoldersVersion = 2
             rescanApps(preserveLayout: false)
         }
     }

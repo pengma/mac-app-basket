@@ -51,14 +51,14 @@ struct PermissionGuideView: View {
                 )
 
                 permissionRow(
-                    icon: "trash.circle.fill",
+                    icon: "externaldrive.badge.checkmark",
                     iconColor: .orange,
                     title: L10n.permAppManagement,
                     subtitle: L10n.permAppManagementDesc,
-                    granted: nil,
+                    granted: permManager.hasFullDiskAccess,
                     buttonTitle: L10n.goToSettings,
                     action: {
-                        permManager.openAppManagementSettings()
+                        permManager.openFullDiskAccessSettings()
                     }
                 )
 
@@ -88,8 +88,10 @@ struct PermissionGuideView: View {
             }
             .padding(.top, 4)
         }
-        .padding(22)
-        .frame(width: 520)
+        .padding(.horizontal, 22)
+        .padding(.top, 38)
+        .padding(.bottom, 22)
+        .frame(width: 540)
         .background(
             VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
                 .ignoresSafeArea()

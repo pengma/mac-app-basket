@@ -67,13 +67,7 @@ struct LaunchpadView: View {
             ZStack {
                 // Backdrop
                 if !isWindowMode {
-                    VisualEffectView(
-                        material: .hudWindow,
-                        blendingMode: .behindWindow,
-                        appearanceName: .vibrantDark
-                    )
-                    .ignoresSafeArea()
-                    Color.black.opacity(0.14)
+                    WallpaperBackdropView()
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
                 } else {
@@ -516,6 +510,7 @@ struct LaunchpadView: View {
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                             store.config.displayMode = mode
+                            OverlayWindowController.shared.syncPanelAppearance()
                         }
                     } label: {
                         if store.config.displayMode == mode {
@@ -602,22 +597,30 @@ struct LaunchpadView: View {
     // MARK: - Paged Grid
 
     private func pagedGrid(displayedPages: [[GridEntry]], safePage: Int) -> some View {
-        let entries = displayedPages.indices.contains(safePage) ? displayedPages[safePage] : []
         let colCount = store.config.gridDensity.columns
         let columns = Array(
             repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
             count: colCount
         )
 
-        return LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
-            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                makeTile(entry: entry, page: safePage, index: index)
+        return GeometryReader { pagerGeo in
+            let pageW = max(1, pagerGeo.size.width)
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(Array(displayedPages.enumerated()), id: \.offset) { pageIdx, pageEntries in
+                    LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
+                        ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
+                            makeTile(entry: entry, page: pageIdx, index: index)
+                        }
+                    }
+                    .padding(.horizontal, isWindowMode ? 28 : 76)
+                    .frame(maxWidth: isWindowMode ? .infinity : 1320)
+                    .frame(width: pageW, alignment: .top)
+                }
             }
+            .offset(x: -CGFloat(safePage) * pageW)
+            .animation(.interactiveSpring(response: 0.36, dampingFraction: 0.86), value: safePage)
         }
-        .padding(.horizontal, isWindowMode ? 28 : 76)
-        .frame(maxWidth: isWindowMode ? .infinity : 1320)
-        .id("\(safePage)-\(store.config.sortOption.rawValue)")
-        .transition(.opacity)
+        .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 

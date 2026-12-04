@@ -203,18 +203,18 @@ enum L10n {
     }
     static var permInputMonitoring: String { t("输入监控（必需：触控板捏合手势）", "Input Monitoring (For Trackpad Pinch)") }
     static var permInputMonitoringDesc: String {
-        t("允许 App Basket 在后台识别四指/五指捏合手势，不收集任何键盘输入。",
-          "Allows detecting 4/5-finger trackpad pinch gestures in the background.")
+        t("允许识别四指/五指捏合手势。若列表中未自动出现 App Basket，请点击左下角“+”选择应用程序中的 App Basket。",
+          "Allows 4/5-finger pinch gestures. If App Basket isn't listed, click '+' and select it from Applications.")
     }
-    static var permAccessibility: String { t("辅助功能（可选：增强手势稳定性）", "Accessibility (Optional)") }
+    static var permAccessibility: String { t("辅助功能（推荐：程序坞右键图标菜单）", "Accessibility (Dock Menu Icons & Reliability)") }
     static var permAccessibilityDesc: String {
-        t("部分 macOS 版本中可提升全局交互与手势响应稳定性。",
-          "Improves gesture and window interaction reliability on certain macOS versions.")
+        t("开启后，右键点击程序坞 App Basket 可显示带完整应用图标的菜单，并提升全局交互稳定性。",
+          "Enables crisp app icons in the Dock right-click menu and improves gesture reliability.")
     }
-    static var permAppManagement: String { t("App 管理（可选：卸载应用）", "App Management (For Uninstalling Apps)") }
+    static var permAppManagement: String { t("完全磁盘访问权限（可选：彻底卸载应用）", "Full Disk Access (For Clean Uninstall)") }
     static var permAppManagementDesc: String {
-        t("允许将用户安装的第三方应用移至废纸篓。",
-          "Allows moving user-installed apps to the Trash directly from App Basket.")
+        t("用于彻底清理第三方应用及关联缓存文件。点击“前往设置”后勾选或点“+”添加 App Basket，重启生效。",
+          "Allows thoroughly removing apps & related caches. Enable or click '+' to add App Basket, then restart.")
     }
     static var permTrackpadTip: String { t("触控板手势冲突提示", "Trackpad Gesture Tip") }
     static var permTrackpadTipDesc: String {

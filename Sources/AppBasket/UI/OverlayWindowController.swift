@@ -139,6 +139,8 @@ final class OverlayWindowController {
             attachContentView(to: panel, size: targetScreen.frame.size)
         }
 
+        syncPanelAppearance()
+
         state.resetTransientState()
         let maxPage = max(0, LayoutStore.shared.displayedPages().count - 1)
         if state.currentPage > maxPage {
@@ -159,6 +161,11 @@ final class OverlayWindowController {
         withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.90)) {
             state.isAppearing = true
         }
+    }
+
+    func syncPanelAppearance() {
+        let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
+        panel?.appearance = isFullscreen ? NSAppearance(named: .darkAqua) : nil
     }
 
     func hide() {

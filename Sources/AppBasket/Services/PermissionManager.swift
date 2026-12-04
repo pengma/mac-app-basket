@@ -66,17 +66,22 @@ final class PermissionManager: ObservableObject {
     }
 
     func requestInputMonitoring() {
+        _ = CGRequestListenEventAccess()
         _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-        openInputMonitoringSettings()
-        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            self?.openInputMonitoringSettings()
+            self?.refresh()
+        }
     }
 
     func requestAccessibility() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [key: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        openAccessibilitySettings()
-        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            self?.openAccessibilitySettings()
+            self?.refresh()
+        }
     }
 
     func openInputMonitoringSettings() {
@@ -88,7 +93,7 @@ final class PermissionManager: ObservableObject {
     }
 
     func openAppManagementSettings() {
-        openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_AppManagement")
+        openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
     }
 
     func openFullDiskAccessSettings() {
@@ -96,6 +101,15 @@ final class PermissionManager: ObservableObject {
     }
 
     func openTrackpadSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.trackpad"),
+           NSWorkspace.shared.open(url) {
+            return
+        }
+        let paneURL = URL(fileURLWithPath: "/System/Library/PreferencePanes/Trackpad.prefPane")
+        if FileManager.default.fileExists(atPath: paneURL.path) {
+            NSWorkspace.shared.open(paneURL)
+            return
+        }
         openSystemSettings("x-apple.systempreferences:com.apple.Trackpad-Settings.extension")
     }
 

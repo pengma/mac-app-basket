@@ -97,7 +97,11 @@ final class DockRightClickManager {
 
         var roleObj: AnyObject?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleObj)
-        guard let role = roleObj as? String, role == "AXDockItem" else {
+        var subroleObj: AnyObject?
+        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleObj)
+        let role = roleObj as? String ?? ""
+        let subrole = subroleObj as? String ?? ""
+        guard role == "AXDockItem" || subrole == "AXApplicationDockItem" else {
             return Unmanaged.passUnretained(event)
         }
 

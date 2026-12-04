@@ -13,7 +13,9 @@ final class IconCache {
         if let cached = cache.object(forKey: key) {
             return cached
         }
-        let img = NSWorkspace.shared.icon(forFile: path)
+        // Resolve symlinks (e.g. macOS Cryptex Safari.app) so macOS does not draw an alias arrow badge
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let img = NSWorkspace.shared.icon(forFile: resolvedPath)
         img.size = NSSize(width: size, height: size)
         cache.setObject(img, forKey: key)
         return img
