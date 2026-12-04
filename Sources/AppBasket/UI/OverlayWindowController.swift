@@ -2,9 +2,13 @@ import AppKit
 import SwiftUI
 
 @MainActor
+final class PagerScrollState: ObservableObject {
+    @Published var offset: CGFloat = 0
+}
+
+@MainActor
 final class OverlayState: ObservableObject {
     @Published var currentPage: Int = 0
-    @Published var liveScrollOffset: CGFloat = 0
     @Published var searchText: String = ""
     @Published var openFolderID: UUID? = nil
     @Published var autoFocusFolderTitle: Bool = false
@@ -18,7 +22,6 @@ final class OverlayState: ObservableObject {
     @Published var uninstallPermissionErrorApp: AppItem? = nil
 
     func resetTransientState() {
-        liveScrollOffset = 0
         searchText = ""
         openFolderID = nil
         autoFocusFolderTitle = false
@@ -102,6 +105,7 @@ final class OverlayWindowController {
     static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
 
     let state = OverlayState()
+    let pagerScrollState = PagerScrollState()
     var onOpenSettings: (() -> Void)?
     var onOpenPermissionGuide: (() -> Void)?
     var onRestartApp: (() -> Void)?
@@ -213,6 +217,7 @@ final class OverlayWindowController {
             Task { @MainActor in
                 guard let self, !self.isVisible else { return }
                 self.panel?.orderOut(nil)
+                self.pagerScrollState.offset = 0
                 self.state.resetTransientState()
             }
         })
@@ -230,6 +235,7 @@ final class OverlayWindowController {
         state.isAppearing = false
         panel?.orderOut(nil)
         panel?.contentView = nil
+        pagerScrollState.offset = 0
         state.resetTransientState()
     }
 
@@ -300,6 +306,7 @@ final class OverlayWindowController {
         let rootView = LaunchpadView(
             store: LayoutStore.shared,
             state: state,
+            pagerScroll: pagerScrollState,
             onDismiss: { [weak self] in self?.hide() },
             onLaunchApp: { [weak self] app in
                 self?.launch(app: app)
@@ -343,7 +350,7 @@ final class OverlayWindowController {
         if next != state.currentPage {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.94)) {
                 state.currentPage = next
-                state.liveScrollOffset = 0
+                pagerScrollState.offset = 0
             }
         }
     }
@@ -383,7 +390,7 @@ final class OverlayWindowController {
             var noAnim = Transaction()
             noAnim.disablesAnimations = true
             withTransaction(noAnim) {
-                state.liveScrollOffset = 0
+                pagerScrollState.offset = 0
             }
             return
         }
@@ -404,7 +411,7 @@ final class OverlayWindowController {
             lastSwipeEventTime = now
             let instantVel = dx / CGFloat(dt) // pts/sec
             smoothedVelocityX = smoothedVelocityX * 0.58 + instantVel * 0.42
-            scrollAccumulator += dx * 1.45
+            scrollAccumulator += dx * 1.18
 
             var offset = scrollAccumulator
             if (state.currentPage == 0 && offset > 0) || (state.currentPage >= total - 1 && offset < 0) {
@@ -417,7 +424,7 @@ final class OverlayWindowController {
             var noAnim = Transaction()
             noAnim.disablesAnimations = true
             withTransaction(noAnim) {
-                state.liveScrollOffset = offset
+                pagerScrollState.offset = offset
             }
             return
         }
@@ -440,15 +447,15 @@ final class OverlayWindowController {
                 }
             }
             let speedFactor = min(1.0, abs(effectiveVel) / 1600.0)
-            let glideResponse = 0.36 - Double(speedFactor) * 0.09 // Faster flick -> snappier glide, slow drag -> silky settle
+            let glideResponse = 0.34 - Double(speedFactor) * 0.09 // Faster flick -> snappier glide, slow drag -> silky settle
 
             scrollAccumulator = 0
             smoothedVelocityX = 0
             isTrackingHorizontalSwipe = false
 
-            withAnimation(.spring(response: glideResponse, dampingFraction: 0.96)) {
+            withAnimation(.spring(response: glideResponse, dampingFraction: 0.94)) {
                 state.currentPage = targetPage
-                state.liveScrollOffset = 0
+                pagerScrollState.offset = 0
             }
             return
         }

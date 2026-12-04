@@ -80,8 +80,28 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "🔏 4/5 Signing app (ad-hoc)..."
-codesign --force --deep --sign - "$STAGING_APP"
+DEFAULT_CERT="AppBasket Dev"
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+
+if [ -z "$SIGN_IDENTITY" ]; then
+    AVAILABLE_CERTS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    if echo "$AVAILABLE_CERTS" | grep -Fq "\"$DEFAULT_CERT\""; then
+        SIGN_IDENTITY="$DEFAULT_CERT"
+    elif echo "$AVAILABLE_CERTS" | grep -Fq "Developer ID Application"; then
+        SIGN_IDENTITY="$(echo "$AVAILABLE_CERTS" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
+    fi
+fi
+
+if [ -n "$SIGN_IDENTITY" ]; then
+    echo "🔏 4/5 Signing app with certificate: $SIGN_IDENTITY..."
+    if ! codesign --force --deep --sign "$SIGN_IDENTITY" "$STAGING_APP"; then
+        echo "   ⚠️ Certificate signing failed; falling back to ad-hoc signing..."
+        codesign --force --deep --sign - "$STAGING_APP"
+    fi
+else
+    echo "🔏 4/5 Signing app (ad-hoc — '$DEFAULT_CERT' not accessible in this shell)..."
+    codesign --force --deep --sign - "$STAGING_APP"
+fi
 
 # Atomically publish the completed & signed bundle to build/
 rm -rf "$BUILD_DIR/PinchPad.app" "$BUILD_DIR/PinchPad.zip" "$BUILD_DIR/AppBasket.app" "$BUILD_DIR/AppIcon.iconset" "$APP_BUNDLE"
@@ -102,12 +122,48 @@ cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$DMG_STAGING/.VolumeIcon.icns"
 
-# Generate custom Retina DMG installer background + Finder .DS_Store layout
+# Generate custom Retina DMG installer background + fallback .DS_Store layout
 swift scripts/generate_dmg_bg.swift "$DMG_STAGING/.background/background.png" "$BUILD_DIR/dmg_bg_preview.png"
 python3 "$PROJECT_DIR/scripts/make_ds_store.py" "$DMG_STAGING/.DS_Store" "$DISPLAY_NAME" "$DISPLAY_NAME.app"
 
-if hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH" >/dev/null 2>&1; then
-    echo "   ✅ Native DMG created via hdiutil"
+RW_DMG="$STAGING_ROOT/rw.dmg"
+# Detach any previously mounted App Basket volumes so mount path is clean
+for vol in /Volumes/"$DISPLAY_NAME"*; do
+    [ -d "$vol" ] && hdiutil detach "$vol" -force >/dev/null 2>&1 || true
+done
+
+if hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$DMG_STAGING" -ov -format UDRW -fs HFS+ "$RW_DMG" >/dev/null 2>&1; then
+    MOUNT_OUTPUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" 2>/dev/null || true)"
+    MOUNT_POINT="$(echo "$MOUNT_OUTPUT" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')"
+    if [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ]; then
+        osascript <<APPLESCRIPT >/dev/null 2>&1 || true
+tell application "Finder"
+    tell disk "$DISPLAY_NAME"
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set pathbar visible of container window to false
+        set sidebar width of container window to 0
+        set the bounds of container window to {200, 140, 860, 580}
+        set viewOptions to the icon view options of container window
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to 128
+        set text size of viewOptions to 13
+        set background picture of viewOptions to POSIX file "$MOUNT_POINT/.background/background.png"
+        set position of item "$DISPLAY_NAME.app" of container window to {205, 196}
+        set position of item "Applications" of container window to {455, 196}
+        update without registering applications
+        delay 1
+        close
+    end tell
+end tell
+APPLESCRIPT
+        sync
+        hdiutil detach "$MOUNT_POINT" -force >/dev/null 2>&1 || hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || true
+    fi
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH" >/dev/null 2>&1
+    echo "   ✅ Native DMG created via hdiutil + Finder background"
 else
     python3 "$PROJECT_DIR/scripts/make_dmg.py" "$DMG_STAGING" "$DMG_PATH" "$DISPLAY_NAME"
 fi

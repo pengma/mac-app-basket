@@ -22,6 +22,7 @@ private final class RenameDialogState: ObservableObject {
 struct LaunchpadView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var state: OverlayState
+    let pagerScroll: PagerScrollState
     let onDismiss: () -> Void
     let onLaunchApp: (AppItem) -> Void
     let onOpenSettings: () -> Void
@@ -41,11 +42,11 @@ struct LaunchpadView: View {
     private var iconSize: CGFloat {
         let base: CGFloat
         switch store.config.gridDensity {
-        case .spacious: base = 96
-        case .classic: base = 86
-        case .compact: base = 76
+        case .spacious: base = 100
+        case .classic: base = 90
+        case .compact: base = 80
         }
-        return isWindowMode ? base * 0.80 : base
+        return isWindowMode ? base * 0.78 : base
     }
 
     private var activeOpenFolder: FolderItem? {
@@ -261,8 +262,8 @@ struct LaunchpadView: View {
                     .padding(.trailing, 56)
                 }
             }
-            .padding(.top, 38)
-            .padding(.bottom, 24)
+            .padding(.top, 34)
+            .padding(.bottom, 16)
             .offset(y: state.isAppearing ? 0 : -28)
             .scaleEffect(state.isAppearing ? 1.0 : 1.08)
             .opacity(state.isAppearing ? 1.0 : 0.0)
@@ -275,11 +276,10 @@ struct LaunchpadView: View {
                 pagedGrid(displayedPages: displayedPages, safePage: safePage)
             }
 
-            Spacer(minLength: 8)
-
             if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
                 pageIndicator(pageCount: displayedPages.count, activePage: safePage)
-                    .padding(.bottom, 28)
+                    .padding(.top, 6)
+                    .padding(.bottom, 26)
                     .offset(y: state.isAppearing ? 0 : 24)
                     .opacity(state.isAppearing ? 1.0 : 0.0)
             } else {
@@ -613,39 +613,53 @@ struct LaunchpadView: View {
 
     private func pagedGrid(displayedPages: [[GridEntry]], safePage: Int) -> some View {
         let colCount = store.config.gridDensity.columns
+        let rowCount = max(1, store.config.gridDensity.rows)
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 184), spacing: isWindowMode ? 8 : 18),
             count: colCount
         )
 
         return GeometryReader { pagerGeo in
             let pageW = max(1, pagerGeo.size.width)
             let pageH = max(1, pagerGeo.size.height)
-            ZStack(alignment: .top) {
+            let approxTileH = iconSize + (isWindowMode ? 30 : 38)
+            let verticalInset: CGFloat = isWindowMode ? 4 : max(14, min(30, pageH * 0.03))
+            let usableH = max(1, pageH - verticalInset * 2)
+            let rowSpacing: CGFloat = {
+                if isWindowMode { return 14 }
+                guard rowCount > 1 else { return 24 }
+                let ideal = (usableH - CGFloat(rowCount) * approxTileH) / CGFloat(rowCount - 1)
+                return min(68, max(20, ideal))
+            }()
+            let gridBlockHeight = CGFloat(rowCount) * approxTileH + CGFloat(max(0, rowCount - 1)) * rowSpacing
+            let gridMaxWidth: CGFloat = isWindowMode ? .infinity : min(pageW - 140, max(1260, pageW * 0.85))
+
+            ZStack(alignment: .center) {
                 ForEach(Array(displayedPages.enumerated()), id: \.offset) { pageIdx, pageEntries in
                     if abs(pageIdx - safePage) <= 1 {
-                        let pageOffset = CGFloat(pageIdx - safePage) * pageW + state.liveScrollOffset
-                        let normalizedDist = min(1.0, abs(pageOffset) / pageW)
-
-                        LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
-                            ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
-                                makeTile(entry: entry, page: pageIdx, index: index)
+                        PagedPageOffsetLayer(
+                            pagerScroll: pagerScroll,
+                            baseOffset: CGFloat(pageIdx - safePage) * pageW,
+                            pageWidth: pageW
+                        ) {
+                            LazyVGrid(columns: columns, spacing: rowSpacing) {
+                                ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
+                                    makeTile(entry: entry, page: pageIdx, index: index)
+                                }
                             }
+                            .padding(.horizontal, isWindowMode ? 28 : 72)
+                            .frame(maxWidth: gridMaxWidth)
+                            .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
+                            .frame(width: pageW, height: pageH, alignment: isWindowMode ? .top : .center)
+                            .compositingGroup()
                         }
-                        .padding(.horizontal, isWindowMode ? 28 : 88)
-                        .frame(maxWidth: isWindowMode ? .infinity : 1320)
-                        .frame(width: pageW, height: pageH, alignment: .top)
-                        .compositingGroup()
-                        .scaleEffect(1.0 - normalizedDist * 0.025, anchor: .center)
-                        .opacity(1.0 - normalizedDist * 0.22)
-                        .offset(x: pageOffset)
                     }
                 }
             }
-            .frame(width: pageW, height: pageH, alignment: .top)
+            .frame(width: pageW, height: pageH, alignment: .center)
         }
         .clipped()
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     // MARK: - Scrollable Grid (Browse Style: Scroll)
@@ -1847,5 +1861,23 @@ private struct FolderModalView: View {
     private func commitFolderName() {
         store.renameFolder(folderID: folder.id, newName: editState.folderName)
         editState.isEditingTitle = false
+    }
+}
+
+// MARK: - Isolated Pager Scroll Layer (avoids re-rendering LaunchpadView & icons at 120Hz during swipe)
+
+private struct PagedPageOffsetLayer<Content: View>: View {
+    @ObservedObject var pagerScroll: PagerScrollState
+    let baseOffset: CGFloat
+    let pageWidth: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let totalOffset = baseOffset + pagerScroll.offset
+        let normalizedDist = min(1.0, abs(totalOffset) / max(1.0, pageWidth))
+        content()
+            .scaleEffect(1.0 - normalizedDist * 0.025)
+            .opacity(1.0 - normalizedDist * 0.22)
+            .offset(x: totalOffset)
     }
 }

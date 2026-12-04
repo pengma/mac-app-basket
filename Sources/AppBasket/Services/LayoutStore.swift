@@ -114,7 +114,7 @@ final class LayoutStore: ObservableObject {
         case .custom:
             return flat
         case .nameAsc:
-            return flat.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
+            return flat.sorted { PinyinSort.isEntryAscending($0, $1) { displayName(for: $0) } }
         case .nameDesc:
             return flat.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
         case .dateAddedDesc:
@@ -143,6 +143,9 @@ final class LayoutStore: ObservableObject {
     func displayedPages() -> [[GridEntry]] {
         if config.sortOption == .custom {
             return pages.isEmpty ? [[]] : pages
+        }
+        if config.sortOption == .nameAsc {
+            return arrangePinnedPages(from: displayedFlatEntries())
         }
         return chunk(displayedFlatEntries(), capacity: config.gridDensity.pageCapacity)
     }
@@ -248,14 +251,14 @@ final class LayoutStore: ObservableObject {
             self.pages = savedPages
             // Preserve all user folders, custom names, hidden apps & settings across DMG upgrades
             rescanApps(preserveLayout: true)
-            // One-time non-destructive A-Z Pinyin sort migration while keeping every folder & setting intact
-            if config.defaultFoldersVersion < 3 {
-                config.defaultFoldersVersion = 3
+            // One-time non-destructive pinned Page 1 (top 3 + Row 5 folders + System Settings last) + A-Z Pinyin migration
+            if config.defaultFoldersVersion < 5 {
+                config.defaultFoldersVersion = 5
                 sortExistingLayoutByPinyinAZ()
             }
         } else {
             config.hasMigratedDefaultFolders = true
-            config.defaultFoldersVersion = 3
+            config.defaultFoldersVersion = 5
             rescanApps(preserveLayout: false)
         }
     }
@@ -268,9 +271,92 @@ final class LayoutStore: ObservableObject {
                 folder.apps.sort { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
                 return .folder(folder)
             }
-        }.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
-        pages = chunk(flat, capacity: config.gridDensity.pageCapacity)
+        }.sorted { PinyinSort.isEntryAscending($0, $1) { displayName(for: $0) } }
+        pages = arrangePinnedPages(from: flat)
         saveLayout()
+    }
+
+    /// Arranges entries so Page 1 pins:
+    /// - Slots 0..2: App Store, 日历, 时钟
+    /// - Row 5 cols 0..2: 实用工具, 其他, 游戏
+    /// - Page 1 last slot: 系统设置
+    /// All remaining apps/folders fill open slots on Page 1 and subsequent pages in A–Z Pinyin order.
+    private func arrangePinnedPages(from sortedEntries: [GridEntry]) -> [[GridEntry]] {
+        let cols = max(1, config.gridDensity.columns)
+        let rows = max(1, config.gridDensity.rows)
+        let cap = max(1, config.gridDensity.pageCapacity)
+
+        var topPinned: [GridEntry] = []
+        var row5Folders: [(rank: Int, entry: GridEntry)] = []
+        var systemSettings: GridEntry?
+        var normal: [GridEntry] = []
+
+        for entry in sortedEntries {
+            let rank = PinyinSort.priorityRank(for: entry)
+            if rank < 3 {
+                topPinned.append(entry)
+            } else if rank == 4 && systemSettings == nil {
+                systemSettings = entry
+            } else if let fRank = PinyinSort.pinnedRow5FolderRank(for: entry) {
+                row5Folders.append((fRank, entry))
+            } else {
+                normal.append(entry)
+            }
+        }
+
+        topPinned.sort { PinyinSort.priorityRank(for: $0) < PinyinSort.priorityRank(for: $1) }
+        row5Folders.sort { $0.rank < $1.rank }
+        let orderedRow5 = row5Folders.map { $0.entry }
+
+        let totalCount = topPinned.count + orderedRow5.count + normal.count + (systemSettings != nil ? 1 : 0)
+        guard totalCount > 0 else { return [[]] }
+
+        if totalCount < cap {
+            var page1: [GridEntry] = []
+            page1.append(contentsOf: topPinned)
+            page1.append(contentsOf: normal)
+            page1.append(contentsOf: orderedRow5)
+            if let settings = systemSettings {
+                page1.append(settings)
+            }
+            return [page1]
+        }
+
+        var slots = Array<GridEntry?>(repeating: nil, count: cap)
+        for (i, entry) in topPinned.enumerated() where i < cap {
+            slots[i] = entry
+        }
+
+        let row5Start = min(4, max(0, rows - 1)) * cols
+        let lastSlot = cap - 1
+        if let settings = systemSettings {
+            slots[lastSlot] = settings
+        }
+
+        for (i, folderEntry) in orderedRow5.enumerated() {
+            let target = row5Start + i
+            if target < lastSlot, slots[target] == nil {
+                slots[target] = folderEntry
+            } else {
+                normal.append(folderEntry)
+            }
+        }
+
+        var normalIdx = 0
+        for idx in 0..<cap where slots[idx] == nil {
+            if normalIdx < normal.count {
+                slots[idx] = normal[normalIdx]
+                normalIdx += 1
+            }
+        }
+
+        let page1 = slots.compactMap { $0 }
+        var result: [[GridEntry]] = [page1]
+        if normalIdx < normal.count {
+            let rest = Array(normal[normalIdx...])
+            result.append(contentsOf: chunk(rest, capacity: cap))
+        }
+        return result
     }
 
     func rescanApps(preserveLayout: Bool = true) {
@@ -300,9 +386,9 @@ final class LayoutStore: ObservableObject {
             if !visibleGames.isEmpty {
                 entries.append(.folder(FolderItem(name: L10n.gamesFolder, apps: visibleGames)))
             }
-            entries.sort { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
+            entries.sort { PinyinSort.isEntryAscending($0, $1) { displayName(for: $0) } }
 
-            pages = chunk(entries, capacity: config.gridDensity.pageCapacity)
+            pages = arrangePinnedPages(from: entries)
             saveLayout()
             return
         }
@@ -347,6 +433,40 @@ final class LayoutStore: ObservableObject {
                 updatedPages[updatedPages.count - 1].append(.app(app))
             } else {
                 updatedPages.append([.app(app)])
+            }
+        }
+
+        // Always keep System Settings (priorityRank == 4) at the last slot of Page 1
+        var pinnedSettings: GridEntry?
+        for idx in updatedPages.indices {
+            if pinnedSettings == nil, let foundIdx = updatedPages[idx].firstIndex(where: { PinyinSort.isSystemSettings($0) }) {
+                pinnedSettings = updatedPages[idx].remove(at: foundIdx)
+            }
+        }
+        updatedPages = updatedPages.filter { !$0.isEmpty }
+        if let settings = pinnedSettings {
+            if updatedPages.isEmpty {
+                updatedPages = [[settings]]
+            } else if updatedPages[0].count < capacity {
+                updatedPages[0].append(settings)
+            } else {
+                let displaced = updatedPages[0].removeLast()
+                updatedPages[0].append(settings)
+                if updatedPages.count > 1 {
+                    updatedPages[1].insert(displaced, at: 0)
+                } else {
+                    updatedPages.append([displaced])
+                }
+                var p = 1
+                while p < updatedPages.count && updatedPages[p].count > capacity {
+                    let overflow = updatedPages[p].removeLast()
+                    if p + 1 < updatedPages.count {
+                        updatedPages[p + 1].insert(overflow, at: 0)
+                    } else {
+                        updatedPages.append([overflow])
+                    }
+                    p += 1
+                }
             }
         }
 

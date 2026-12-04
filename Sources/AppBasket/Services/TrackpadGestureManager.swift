@@ -221,6 +221,11 @@ final class TrackpadGestureManager {
     private func installEventTapIfNeeded() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.eventTap == nil else { return }
+            self.lock.lock()
+            let shouldInstall = !self._isShuttingDown && self._gestureMode != .off && self.isRunning
+            self.lock.unlock()
+            guard shouldInstall else { return }
+
             // Intercept macOS WindowServer gesture events (29 = NSEvent.EventType.gesture, 30 = magnify)
             // strictly while tracking a matching 4/5-finger pinch so macOS's native Apps/Launchpad never opens.
             let mask: CGEventMask = (1 << 29) | (1 << 30)
@@ -285,10 +290,6 @@ final class TrackpadGestureManager {
 
     func stop() {
         lock.lock()
-        guard isRunning else {
-            lock.unlock()
-            return
-        }
         let activeDevices = devices
         devices.removeAll()
         isRunning = false
@@ -307,7 +308,7 @@ final class TrackpadGestureManager {
         removeEventTap()
     }
 
-    /// Safe teardown used on app quit/restart so no callbacks fire during termination.
+    /// Safe teardown used on app quit/restart so no callbacks or event taps survive termination.
     func shutdown() {
         lock.lock()
         _isShuttingDown = true

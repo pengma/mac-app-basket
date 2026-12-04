@@ -25,6 +25,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var isTearingDown = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Enforce single instance so no duplicate background copy keeps intercepting gestures after quit
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            for other in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) where other.processIdentifier != myPID {
+                other.terminate()
+            }
+        }
+
         let store = LayoutStore.shared
 
         // Apply Dock visibility policy
@@ -64,16 +72,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.syncFloatingWindowLevels(overlayVisible: visible)
         }
 
-        // Pre-warm first page app icons in background so first fullscreen open is instantaneous
-        let firstPagePaths: [String] = store.displayedPages().first?.flatMap { entry -> [String] in
-            switch entry {
-            case .app(let app): return [app.bundlePath]
-            case .folder(let folder): return folder.apps.prefix(9).map { $0.bundlePath }
+        // Pre-warm fullscreen + Dock menu icons in background so first open & right-click scrolling are instantaneous
+        let allPaths: [String] = store.pages.flatMap { page in
+            page.flatMap { entry -> [String] in
+                switch entry {
+                case .app(let app): return [app.bundlePath]
+                case .folder(let folder): return folder.apps.map { $0.bundlePath }
+                }
             }
-        } ?? []
+        }
         DispatchQueue.main.async {
-            for path in firstPagePaths {
-                _ = IconCache.shared.icon(for: path)
+            for path in allPaths {
+                _ = IconCache.shared.menuIcon(for: path)
             }
         }
 
@@ -233,6 +243,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.popUp(positioning: nil, at: screenPoint, in: nil)
     }
 
+    private lazy var folderMenuIcon: NSImage = IconCache.rasterize(
+        source: NSWorkspace.shared.icon(for: .folder),
+        size: 16
+    )
+
     private func buildAppsDockMenu(includeAppControls: Bool) -> NSMenu {
         let store = LayoutStore.shared
         let menu = NSMenu()
@@ -240,15 +255,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             .flatMap { $0 }
             .sorted { PinyinSort.isAscending(store.displayName(for: $0), store.displayName(for: $1)) }
 
-        let folderIcon = rasterizedMenuIcon(from: NSWorkspace.shared.icon(for: .folder))
-
         for entry in entries {
             switch entry {
             case .app(let app):
                 menu.addItem(makeAppMenuItem(for: app))
             case .folder(let folder):
                 let folderItem = NSMenuItem(title: folder.name, action: nil, keyEquivalent: "")
-                folderItem.image = folderIcon
+                folderItem.image = folderMenuIcon
                 let submenu = NSMenu(title: folder.name)
                 let sortedApps = folder.apps.sorted {
                     PinyinSort.isAscending(store.displayName(for: $0), store.displayName(for: $1))
@@ -280,40 +293,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let item = NSMenuItem(title: title, action: #selector(launchFromDockMenu(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = app
-        let rawIcon = IconCache.shared.icon(for: app.bundlePath)
-        item.image = rasterizedMenuIcon(from: rawIcon)
+        item.image = IconCache.shared.menuIcon(for: app.bundlePath)
         return item
-    }
-
-    /// Rasterizes NSISIconImageRep into a concrete bitmap NSImage so icons reliably cross XPC to the macOS Dock process.
-    private func rasterizedMenuIcon(from source: NSImage, size: CGFloat = 18) -> NSImage {
-        let px = Int(size * 2) // 2x Retina
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: px,
-            pixelsHigh: px,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            let fallback = (source.copy() as? NSImage) ?? NSImage(size: NSSize(width: size, height: size))
-            fallback.size = NSSize(width: size, height: size)
-            return fallback
-        }
-        rep.size = NSSize(width: size, height: size)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        source.draw(in: NSRect(x: 0, y: 0, width: size, height: size), from: .zero, operation: .copy, fraction: 1.0)
-        NSGraphicsContext.restoreGraphicsState()
-
-        let out = NSImage(size: NSSize(width: size, height: size))
-        out.addRepresentation(rep)
-        return out
     }
 
     @objc private func launchFromDockMenu(_ sender: NSMenuItem) {
