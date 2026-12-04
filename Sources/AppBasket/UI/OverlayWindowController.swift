@@ -1,0 +1,213 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class OverlayState: ObservableObject {
+    @Published var currentPage: Int = 0
+    @Published var searchText: String = ""
+    @Published var openFolderID: UUID? = nil
+    @Published var isAppearing: Bool = false
+
+    func resetTransientState() {
+        searchText = ""
+        openFolderID = nil
+    }
+}
+
+private final class LaunchpadPanel: NSPanel {
+    var onEscape: (() -> Void)?
+    var onPageDelta: ((Int) -> Void)?
+    var onHorizontalScroll: ((CGFloat) -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            onEscape?()
+            return
+        }
+        if event.keyCode == 123 { // Left arrow
+            onPageDelta?(-1)
+            return
+        }
+        if event.keyCode == 124 { // Right arrow
+            onPageDelta?(1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 2 {
+            onHorizontalScroll?(event.scrollingDeltaX)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+}
+
+@MainActor
+final class OverlayWindowController {
+    static let shared = OverlayWindowController()
+
+    let state = OverlayState()
+    private var panel: LaunchpadPanel?
+    private var scrollAccumulator: CGFloat = 0
+    private var lastPageSwipeTime: TimeInterval = 0
+    private var isVisible = false
+
+    private init() {}
+
+    func toggle() {
+        if isVisible {
+            hide()
+        } else {
+            show()
+        }
+    }
+
+    func show() {
+        guard !isVisible else { return }
+
+        // Determine screen under mouse cursor
+        let mouseLocation = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
+
+        if panel == nil {
+            createPanel(for: targetScreen)
+        } else {
+            panel?.setFrame(targetScreen.frame, display: true)
+        }
+
+        state.resetTransientState()
+        let maxPage = max(0, LayoutStore.shared.pages.count - 1)
+        if state.currentPage > maxPage {
+            state.currentPage = maxPage
+        }
+
+        guard let panel else { return }
+        panel.alphaValue = 0
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        isVisible = true
+
+        state.isAppearing = false
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1.0
+        }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            state.isAppearing = true
+        }
+    }
+
+    func hide() {
+        guard isVisible, let panel else { return }
+        isVisible = false
+        withAnimation(.easeIn(duration: 0.16)) {
+            state.isAppearing = false
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                self?.panel?.orderOut(nil)
+                self?.state.resetTransientState()
+            }
+        })
+    }
+
+    private func createPanel(for screen: NSScreen) {
+        let p = LaunchpadPanel(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .screenSaver
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.acceptsMouseMovedEvents = true
+
+        p.onEscape = { [weak self] in
+            guard let self else { return }
+            if self.state.openFolderID != nil {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                    self.state.openFolderID = nil
+                }
+            } else if !self.state.searchText.isEmpty {
+                self.state.searchText = ""
+            } else {
+                self.hide()
+            }
+        }
+
+        p.onPageDelta = { [weak self] delta in
+            self?.stepPage(delta: delta)
+        }
+
+        p.onHorizontalScroll = { [weak self] deltaX in
+            self?.handleHorizontalScroll(deltaX)
+        }
+
+        let rootView = LaunchpadView(
+            store: LayoutStore.shared,
+            state: state,
+            onDismiss: { [weak self] in self?.hide() },
+            onLaunchApp: { [weak self] app in
+                self?.launch(app: app)
+            }
+        )
+
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.frame = NSRect(origin: .zero, size: screen.frame.size)
+        hosting.autoresizingMask = [.width, .height]
+        p.contentView = hosting
+
+        self.panel = p
+    }
+
+    func stepPage(delta: Int) {
+        guard state.openFolderID == nil, state.searchText.isEmpty else { return }
+        let total = LayoutStore.shared.pages.count
+        guard total > 1 else { return }
+        let next = min(max(0, state.currentPage + delta), total - 1)
+        if next != state.currentPage {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                state.currentPage = next
+            }
+        }
+    }
+
+    private func handleHorizontalScroll(_ deltaX: CGFloat) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastPageSwipeTime < 0.32 {
+            scrollAccumulator = 0
+            return
+        }
+        scrollAccumulator += deltaX
+        if scrollAccumulator < -36 {
+            lastPageSwipeTime = now
+            scrollAccumulator = 0
+            stepPage(delta: 1)
+        } else if scrollAccumulator > 36 {
+            lastPageSwipeTime = now
+            scrollAccumulator = 0
+            stepPage(delta: -1)
+        }
+    }
+
+    func launch(app: AppItem) {
+        let url = URL(fileURLWithPath: app.bundlePath)
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        hide()
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+    }
+}
