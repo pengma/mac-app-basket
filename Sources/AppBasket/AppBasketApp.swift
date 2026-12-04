@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var launchAtLoginMenuItem: NSMenuItem?
     private var settingsWindow: NSWindow?
     private var permissionWindow: NSWindow?
+    private var bundleWatchSource: DispatchSourceFileSystemObject?
+    private var bundleWatchFD: Int32 = -1
     private var isTearingDown = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -50,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
 
         setupMenuBar()
+        startWatchingOwnAppBundle()
 
         // Wire Overlay callbacks
         let overlay = OverlayWindowController.shared
@@ -107,10 +110,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Check whether macOS launched us silently as a Login Item at boot
         let launchedAsLoginItem = isLaunchedAsLoginItem()
 
-        // Keep guiding user on manual launch until Input Monitoring is actually granted
+        // Open Permission Guide only on first manual launch if neither Accessibility nor Input Monitoring is granted
         PermissionManager.shared.refresh()
         if !launchedAsLoginItem {
-            if !PermissionManager.shared.hasInputMonitoring {
+            let hasCorePermission = PermissionManager.shared.hasAccessibility || PermissionManager.shared.hasInputMonitoring
+            if !hasCorePermission && !store.config.hasShownPermissionGuide {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                     self?.openPermissionGuide()
                 }
@@ -151,9 +155,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// Cleanly restores all macOS system hooks (trackpad, hotkeys, hot corners, status bar) without crashes.
+    /// Watches our own .app bundle path so if the user moves App Basket.app to Trash while running,
+    /// we automatically remove its pinned Dock icon, unregister Login Item, and quit cleanly.
+    private func startWatchingOwnAppBundle() {
+        let bundlePath = Bundle.main.bundlePath
+        guard bundlePath.hasSuffix(".app") else { return }
+        let fd = open(bundlePath, O_EVTONLY)
+        guard fd >= 0 else { return }
+        bundleWatchFD = fd
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.delete, .rename, .revoke],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self, !self.isTearingDown else { return }
+            // Delay slightly to distinguish a DMG overwrite/replace from a genuine move-to-Trash uninstall
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, !self.isTearingDown else { return }
+                if !FileManager.default.fileExists(atPath: bundlePath) {
+                    try? SMAppService.mainApp.unregister()
+                    AppActionService.removeSelfFromDockIfPinned(
+                        bundlePath: bundlePath,
+                        bundleIdentifier: Bundle.main.bundleIdentifier
+                    )
+                    self.performCleanTeardown()
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+        source.setCancelHandler { [weak self] in
+            if let fd = self?.bundleWatchFD, fd >= 0 {
+                close(fd)
+                self?.bundleWatchFD = -1
+            }
+        }
+        bundleWatchSource = source
+        source.resume()
+    }
+
     private func performCleanTeardown() {
         guard !isTearingDown else { return }
         isTearingDown = true
+
+        bundleWatchSource?.cancel()
+        bundleWatchSource = nil
 
         OverlayWindowController.shared.hideImmediately()
         PermissionManager.shared.stopPolling()

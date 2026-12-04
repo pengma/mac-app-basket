@@ -221,6 +221,45 @@ enum AppActionService {
         }
     }
 
+    /// Removes ONLY App Basket's own pinned Dock tile (if present) when the app bundle is trashed,
+    /// without altering any other Dock items or macOS system settings.
+    static func removeSelfFromDockIfPinned(bundlePath: String, bundleIdentifier: String?) {
+        let dockDomain = "com.apple.dock" as CFString
+        guard let rawApps = CFPreferencesCopyAppValue("persistent-apps" as CFString, dockDomain) as? [[String: Any]] else {
+            return
+        }
+
+        let stdTarget = URL(fileURLWithPath: bundlePath).standardizedFileURL.path
+        let targetBundleID = bundleIdentifier?.lowercased() ?? "com.appbasket.app"
+
+        let filtered = rawApps.filter { item in
+            guard let tileData = item["tile-data"] as? [String: Any] else { return true }
+            if let bid = (tileData["bundle-identifier"] as? String)?.lowercased(), bid == targetBundleID {
+                return false
+            }
+            if let fileData = tileData["file-data"] as? [String: Any],
+               let urlString = fileData["_CFURLString"] as? String,
+               let url = URL(string: urlString) {
+                let normalized = url.standardizedFileURL.path
+                if normalized == stdTarget || normalized == stdTarget + "/" || url.lastPathComponent == "App Basket.app" {
+                    return false
+                }
+            }
+            return true
+        }
+
+        guard filtered.count != rawApps.count else { return }
+
+        CFPreferencesSetAppValue("persistent-apps" as CFString, filtered as CFArray, dockDomain)
+        CFPreferencesAppSynchronize(dockDomain)
+
+        let killProc = Process()
+        killProc.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        killProc.arguments = ["Dock"]
+        try? killProc.run()
+        killProc.waitUntilExit()
+    }
+
     /// Opens Finder's native "Get Info" inspector window for the app.
     static func showGetInfo(_ app: AppItem) {
         let escapedPath = app.bundlePath

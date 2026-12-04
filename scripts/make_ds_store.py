@@ -26,16 +26,14 @@ def mac_hfs_timestamp(dt: datetime.datetime | None = None) -> int:
 
 def build_alias_v2(volume_name: str, rel_parts: list[str]) -> bytes:
     """
-    Build a classic macOS Alias Manager v2 binary record for Finder icvp.backgroundImageAlias.
-    rel_parts example: [".background", "background.png"]
+    Build a path-based macOS Alias Manager v2 binary record for Finder icvp.backgroundImageAlias.
+    Uses zeroed HFS+ CNIDs and timestamps so macOS resolves cleanly by relative POSIX path on ISO 9660 DMGs.
     """
     filename = rel_parts[-1]
     parent_dir = rel_parts[-2] if len(rel_parts) >= 2 else volume_name
     posix_rel = "/".join(rel_parts)
     hfs_path = volume_name + ":" + ":".join(rel_parts)
     vol_mount = "/Volumes/" + volume_name
-
-    now_hfs = mac_hfs_timestamp()
 
     # Tagged variable data fields
     tags = bytearray()
@@ -46,10 +44,8 @@ def build_alias_v2(volume_name: str, rel_parts: list[str]) -> bytes:
         if len(data) % 2 == 1:
             tags.append(0)
 
-    # Tag 0: Parent directory name (MacRoman/ASCII)
+    # Tag 0: Parent directory name
     add_tag(0, parent_dir.encode("utf-8"))
-    # Tag 1: Parent directory CNID path (4 bytes)
-    add_tag(1, struct.pack(">I", 2))
     # Tag 2: Carbon HFS path
     add_tag(2, hfs_path.encode("utf-8"))
     # Tag 14: Unicode filename (uint16 char count + UTF-16BE)
@@ -58,14 +54,14 @@ def build_alias_v2(volume_name: str, rel_parts: list[str]) -> bytes:
     # Tag 15: Unicode volume name (uint16 char count + UTF-16BE)
     vn_u16 = volume_name.encode("utf-16-be")
     add_tag(15, struct.pack(">H", len(vn_u16) // 2) + vn_u16)
-    # Tag 18: Relative POSIX path from volume root (UTF-8) — key tag used by modern macOS Finder
+    # Tag 18: Relative POSIX path from volume root (UTF-8)
     add_tag(18, posix_rel.encode("utf-8"))
     # Tag 19: Volume mount point POSIX path (UTF-8)
     add_tag(19, vol_mount.encode("utf-8"))
     # End of tags marker (0xFFFF, length 0)
     tags.extend(struct.pack(">HH", 0xFFFF, 0))
 
-    # Fixed 150-byte Alias v2 header
+    # Fixed 150-byte Alias v2 header (zeroed CNIDs & dates -> pure path resolution across mount types)
     vol_bytes = volume_name.encode("utf-8")[:27]
     fn_bytes = filename.encode("utf-8")[:63]
     total_size = 150 + len(tags)
@@ -77,18 +73,18 @@ def build_alias_v2(volume_name: str, rel_parts: list[str]) -> bytes:
     header.extend(struct.pack(">H", 0))                        # 8..10: kind = 0 (file)
     header.append(len(vol_bytes))                              # 10..11: volume name len
     header.extend(vol_bytes.ljust(27, b"\x00"))                # 11..38: volume name (27B)
-    header.extend(struct.pack(">I", now_hfs))                  # 38..42: volume creation date
-    header.extend(b"H+")                                       # 42..44: filesystem signature
-    header.extend(struct.pack(">H", 5))                        # 44..46: disk type (5 = ejectable/other)
-    header.extend(struct.pack(">I", 2))                        # 46..50: parent folder CNID
+    header.extend(struct.pack(">I", 0))                        # 38..42: volume creation date (0 = wildcard)
+    header.extend(b"\x00\x00")                                 # 42..44: filesystem signature (wildcard)
+    header.extend(struct.pack(">H", 5))                        # 44..46: disk type (5 = other/ejectable)
+    header.extend(struct.pack(">I", 0))                        # 46..50: parent folder CNID (0 = path search)
     header.append(len(fn_bytes))                               # 50..51: filename len
     header.extend(fn_bytes.ljust(63, b"\x00"))                 # 51..114: filename (63B)
-    header.extend(struct.pack(">I", 16))                       # 114..118: file CNID
-    header.extend(struct.pack(">I", now_hfs))                  # 118..122: file creation date
+    header.extend(struct.pack(">I", 0))                        # 114..118: file CNID (0 = path search)
+    header.extend(struct.pack(">I", 0))                        # 118..122: file creation date (0 = wildcard)
     header.extend(b"PNGf")                                     # 122..126: file type
     header.extend(b"\x00\x00\x00\x00")                         # 126..130: file creator
     header.extend(struct.pack(">hh", -1, -1))                  # 130..134: nlvlFrom, nlvlTo
-    header.extend(struct.pack(">I", 0x00000D02))               # 134..138: volume attributes
+    header.extend(struct.pack(">I", 0))                        # 134..138: volume attributes (0 = generic)
     header.extend(struct.pack(">H", 0))                        # 138..140: volume fs id
     header.extend(b"\x00" * 10)                                # 140..150: reserved
     assert len(header) == 150

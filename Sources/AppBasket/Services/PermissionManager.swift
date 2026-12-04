@@ -20,7 +20,8 @@ final class PermissionManager: ObservableObject {
     func refresh() {
         let prevInput = hasInputMonitoring
         let prevAX = hasAccessibility
-        hasInputMonitoring = (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted)
+        hasInputMonitoring = CGPreflightListenEventAccess()
+            || (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted)
         hasAccessibility = AXIsProcessTrusted()
         hasFullDiskAccess = Self.checkFullDiskAccess()
 
@@ -29,6 +30,7 @@ final class PermissionManager: ObservableObject {
         }
         if !prevAX && hasAccessibility {
             DockRightClickManager.shared.start()
+            TrackpadGestureManager.shared.ensureEventTapStarted()
         }
     }
 
@@ -68,6 +70,20 @@ final class PermissionManager: ObservableObject {
     func requestInputMonitoring() {
         _ = CGRequestListenEventAccess()
         _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+
+        // Probe a listen-only keyboard CGEventTap to prompt macOS TCC to register App Basket in Input Monitoring
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+        if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, _, event, _ in Unmanaged.passUnretained(event) },
+            userInfo: nil
+        ) {
+            CFMachPortInvalidate(tap)
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
             self?.openInputMonitoringSettings()
             self?.refresh()
