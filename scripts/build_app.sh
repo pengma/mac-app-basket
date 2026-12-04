@@ -94,9 +94,14 @@ rm -f "$BUILD_DIR/$BIN_NAME.zip" "$DMG_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$BUILD_DIR/$BIN_NAME.zip"
 
 DMG_STAGING="$STAGING_ROOT/dmg_staging"
-mkdir -p "$DMG_STAGING"
+mkdir -p "$DMG_STAGING/.background"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
+cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$DMG_STAGING/.VolumeIcon.icns"
+
+# Generate custom Retina DMG installer background + Finder .DS_Store layout
+swift scripts/generate_dmg_bg.swift "$DMG_STAGING/.background/background.png" "$BUILD_DIR/dmg_bg_preview.png"
+python3 "$PROJECT_DIR/scripts/make_ds_store.py" "$DMG_STAGING/.DS_Store" "$DISPLAY_NAME" "$DISPLAY_NAME.app"
 
 if hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH" >/dev/null 2>&1; then
     echo "   ✅ Native DMG created via hdiutil"

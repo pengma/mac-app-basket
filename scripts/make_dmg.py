@@ -246,15 +246,16 @@ def pack_dir_records(node: Node, dt: datetime.datetime) -> bytes:
     append_rec(make_dir_record(parent.lba, parent.size, dt, 0x02, b"\x01", dotdot_su))
 
     for ch in node.children:
+        hidden_flag = 0x01 if ch.name.startswith(".") else 0x00
         if ch.is_dir:
             su = rr_rr_entry(0x09) + rr_px_entry(ch.mode, 2, ch.inode) + rr_nm_entry(ch.name)
-            append_rec(make_dir_record(ch.lba, ch.size, dt, 0x02, ch.iso_name, su))
+            append_rec(make_dir_record(ch.lba, ch.size, dt, 0x02 | hidden_flag, ch.iso_name, su))
         elif ch.is_symlink:
             su = rr_rr_entry(0x0D) + rr_px_entry(ch.mode, 1, ch.inode) + rr_nm_entry(ch.name) + rr_sl_entry(ch.link_target)
-            append_rec(make_dir_record(0, 0, dt, 0x00, ch.iso_name, su))
+            append_rec(make_dir_record(0, 0, dt, hidden_flag, ch.iso_name, su))
         else:
             su = rr_rr_entry(0x09) + rr_px_entry(ch.mode, 1, ch.inode) + rr_nm_entry(ch.name)
-            append_rec(make_dir_record(ch.lba, ch.size, dt, 0x00, ch.iso_name, su))
+            append_rec(make_dir_record(ch.lba, ch.size, dt, hidden_flag, ch.iso_name, su))
 
     if len(out) == 0:
         out.extend(b"\x00" * SECTOR_SIZE)
