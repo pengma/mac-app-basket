@@ -88,18 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
 
-        // Configure Trackpad pinch gesture (pinch-in opens Fullscreen, pinch-out exits Fullscreen or Window)
+        // Configure Trackpad pinch gesture (pinch-in opens in current mode, pinch-out exits Fullscreen or Window)
         let gestureMgr = TrackpadGestureManager.shared
         gestureMgr.sensitivity = store.config.pinchSensitivity
         gestureMgr.onPinchIn = {
             let overlay = OverlayWindowController.shared
             if !overlay.isOverlayVisible {
-                if LayoutStore.shared.config.displayMode != .fullscreen {
-                    LayoutStore.shared.config.displayMode = .fullscreen
-                }
                 overlay.show()
-            } else if LayoutStore.shared.config.displayMode != .fullscreen {
-                overlay.switchDisplayMode(to: .fullscreen)
             }
         }
         gestureMgr.onPinchOut = {
@@ -383,7 +378,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         } catch {
             // Registration requires the app bundle to be in /Applications on some macOS versions
         }
-        sender.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        let enabled = (SMAppService.mainApp.status == .enabled)
+        sender.state = enabled ? .on : .off
+        OverlayWindowController.shared.state.launchAtLogin = enabled
     }
 
     @objc private func openLaunchpad() {

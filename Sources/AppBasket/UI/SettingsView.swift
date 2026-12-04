@@ -411,6 +411,7 @@ struct SettingsView: View {
             vm.launchAtLogin = SMAppService.mainApp.status == .enabled
             showTransientStatus(L10n.statusLoginItemNote)
         }
+        OverlayWindowController.shared.state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
     }
 
     private func showTransientStatus(_ msg: String) {

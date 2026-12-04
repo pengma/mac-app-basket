@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 
 @MainActor
 final class PagerScrollState: ObservableObject {
@@ -20,6 +21,7 @@ final class OverlayState: ObservableObject {
     @Published var renamingApp: AppItem? = nil
     @Published var uninstallingApp: AppItem? = nil
     @Published var uninstallPermissionErrorApp: AppItem? = nil
+    @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
     func resetTransientState() {
         searchText = ""
@@ -244,6 +246,7 @@ final class OverlayWindowController {
         syncPanelAppearance()
 
         state.resetTransientState()
+        state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         let maxPage = max(0, LayoutStore.shared.displayedPages().count - 1)
         if state.currentPage > maxPage {
             state.currentPage = maxPage
@@ -289,7 +292,7 @@ final class OverlayWindowController {
     }
 
     /// Switches between Fullscreen and Window modes with a silky radial inward-convergence animation
-    /// when transitioning from Window -> Fullscreen.
+    /// in both directions (Window -> Fullscreen and Fullscreen -> Window).
     func switchDisplayMode(to mode: DisplayMode) {
         guard LayoutStore.shared.config.displayMode != mode else { return }
         guard isVisible, let panel else {
@@ -298,31 +301,26 @@ final class OverlayWindowController {
             return
         }
 
-        if mode == .fullscreen {
-            showGeneration &+= 1
-            let gen = showGeneration
+        showGeneration &+= 1
+        let gen = showGeneration
 
-            // Mount fullscreen in its outer-edge expanded state without animation
-            var noAnim = Transaction()
-            noAnim.disablesAnimations = true
-            withTransaction(noAnim) {
-                LayoutStore.shared.config.displayMode = .fullscreen
-                syncPanelAppearance()
-                state.isAppearing = false
-            }
-            panel.contentView?.layoutSubtreeIfNeeded()
+        // Mount target mode in its outer-edge expanded state without animation
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            LayoutStore.shared.config.displayMode = mode
+            syncPanelAppearance()
+            state.isAppearing = false
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
 
-            // Trigger smooth radial inward-convergence spring on the next frame
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
-                guard let self, self.isVisible, self.showGeneration == gen else { return }
-                withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
-                    self.state.isAppearing = true
-                }
-            }
-        } else {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                LayoutStore.shared.config.displayMode = .window
-                syncPanelAppearance()
+        // Trigger smooth radial inward-convergence spring on the next frame
+        let response: Double = (mode == .fullscreen) ? 0.44 : 0.38
+        let damping: Double = (mode == .fullscreen) ? 0.84 : 0.86
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+            guard let self, self.isVisible, self.showGeneration == gen else { return }
+            withAnimation(.spring(response: response, dampingFraction: damping)) {
+                self.state.isAppearing = true
             }
         }
     }

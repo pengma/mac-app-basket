@@ -1,4 +1,5 @@
 import SwiftUI
+import ServiceManagement
 import UniformTypeIdentifiers
 
 private enum DropIntent: Equatable {
@@ -405,7 +406,7 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
 
-                moreOptionsMenu(iconColor: .secondary, iconSize: 19)
+                moreOptionsMenu(badgeColor: .accentColor, iconSize: 25)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
@@ -517,7 +518,7 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
 
-            moreOptionsMenu(iconColor: .white.opacity(0.82), iconSize: 16)
+            moreOptionsMenu(badgeColor: Color(red: 0.20, green: 0.62, blue: 1.0), iconSize: 19)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -538,7 +539,7 @@ struct LaunchpadView: View {
         )
     }
 
-    private func moreOptionsMenu(iconColor: Color, iconSize: CGFloat) -> some View {
+    private func moreOptionsMenu(badgeColor: Color, iconSize: CGFloat) -> some View {
         Menu {
             Button {
                 onOpenSettings()
@@ -641,6 +642,16 @@ struct LaunchpadView: View {
 
             Divider()
 
+            Button {
+                toggleLaunchAtLogin()
+            } label: {
+                if state.launchAtLogin {
+                    Label(L10n.launchAtLogin, systemImage: "checkmark")
+                } else {
+                    Text(L10n.launchAtLogin)
+                }
+            }
+
             Button(L10n.permissionsGuide) {
                 onOpenPermissionGuide()
             }
@@ -661,13 +672,29 @@ struct LaunchpadView: View {
             }
             .keyboardShortcut("q", modifiers: .command)
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: iconSize, weight: .regular))
-                .foregroundColor(iconColor)
+            Image(systemName: "ellipsis.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.white, badgeColor)
+                .font(.system(size: iconSize, weight: .semibold))
+                .shadow(color: badgeColor.opacity(0.32), radius: 3, y: 1)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+
+    private func toggleLaunchAtLogin() {
+        let currentlyEnabled = (SMAppService.mainApp.status == .enabled)
+        do {
+            if currentlyEnabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            // Registration requires the app bundle to be in /Applications on some macOS versions
+        }
+        state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
     }
 
     private func sortMenuButton(_ option: SortOption, title: String) -> some View {
