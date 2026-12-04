@@ -406,7 +406,7 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
 
-                moreOptionsMenu(badgeColor: .accentColor, iconSize: 25)
+                moreOptionsMenu(badgeColor: .accentColor, iconSize: 28)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
@@ -518,7 +518,7 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
 
-            moreOptionsMenu(badgeColor: Color(red: 0.20, green: 0.62, blue: 1.0), iconSize: 19)
+            moreOptionsMenu(badgeColor: Color(red: 0.20, green: 0.62, blue: 1.0), iconSize: 20)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -673,9 +673,11 @@ struct LaunchpadView: View {
             .keyboardShortcut("q", modifiers: .command)
         } label: {
             Image(systemName: "ellipsis.circle.fill")
+                .resizable()
+                .scaledToFit()
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(Color.white, badgeColor)
-                .font(.system(size: iconSize, weight: .semibold))
+                .frame(width: iconSize, height: iconSize)
                 .shadow(color: badgeColor.opacity(0.32), radius: 3, y: 1)
         }
         .menuStyle(.borderlessButton)

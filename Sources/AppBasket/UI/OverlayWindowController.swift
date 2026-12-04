@@ -146,6 +146,23 @@ final class OverlayWindowController {
                 self?.startScreenshotMonitorTimer()
             }
         }
+        ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let bid = app.bundleIdentifier ?? ""
+            Task { @MainActor in
+                guard let self, self.isVisible else { return }
+                if bid == "com.apple.screencaptureui" {
+                    // User clicked the floating screenshot thumbnail to open Markup/Preview editor:
+                    // immediately drop panel behind normal windows so the editor stays cleanly on top.
+                    self.adjustLevelForScreenshotUI(forceBehindEditor: true)
+                    self.startScreenshotMonitorTimer()
+                } else if bid != Bundle.main.bundleIdentifier && LayoutStore.shared.config.displayMode == .window {
+                    // In Window mode, clicking any app on the Dock (or switching to another app)
+                    // automatically dismisses the floating window so the user can use that app right away.
+                    self.hide()
+                }
+            }
+        }
         ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.bundleIdentifier == "com.apple.screencaptureui" else { return }
@@ -177,8 +194,9 @@ final class OverlayWindowController {
         screenshotMonitorTimer = nil
     }
 
-    /// Ensures macOS Screenshot HUD & post-capture floating thumbnail always stay in front of App Basket.
-    private func adjustLevelForScreenshotUI() {
+    /// Ensures macOS Screenshot HUD, post-capture floating thumbnail, AND the Markup editor window
+    /// (opened when clicking the thumbnail, which sits at normal window layer 0) always stay in front of App Basket.
+    private func adjustLevelForScreenshotUI(forceBehindEditor: Bool = false) {
         guard let panel else { return }
         let baseLevel: NSWindow.Level = (LayoutStore.shared.config.displayMode == .fullscreen)
             ? Self.overlayWindowLevel
@@ -190,6 +208,7 @@ final class OverlayWindowController {
             return
         }
 
+        let scIsActive = scApps.contains { $0.isActive }
         let scPIDs = Set(scApps.map { $0.processIdentifier })
         var minScreenshotLayer: Int? = nil
         if let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
@@ -204,9 +223,25 @@ final class OverlayWindowController {
             }
         }
 
+        let normalLevel = Int(CGWindowLevelForKey(.normalWindow))
+        let behindNormalLevel = NSWindow.Level(rawValue: normalLevel - 1) // -1: above desktop, strictly below normal windows (0)
+
+        if forceBehindEditor || scIsActive {
+            if panel.level != behindNormalLevel {
+                panel.level = behindNormalLevel
+            }
+            panel.orderBack(nil)
+            return
+        }
+
         if let scLayer = minScreenshotLayer, scLayer <= baseLevel.rawValue {
-            let target = NSWindow.Level(rawValue: max(Int(CGWindowLevelForKey(.normalWindow)), scLayer - 1))
-            if panel.level != target { panel.level = target }
+            let target = NSWindow.Level(rawValue: scLayer - 1)
+            if panel.level != target {
+                panel.level = target
+            }
+            if scLayer <= normalLevel {
+                panel.orderBack(nil)
+            }
         } else if panel.level != baseLevel {
             panel.level = baseLevel
         }
