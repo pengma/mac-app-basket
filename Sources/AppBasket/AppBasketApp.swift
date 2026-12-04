@@ -18,6 +18,7 @@ struct AppBasketMain {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var mainMenuLaunchAtLoginItem: NSMenuItem?
     private var settingsWindow: NSWindow?
     private var permissionWindow: NSWindow?
     private var bundleWatchSource: DispatchSourceFileSystemObject?
@@ -59,12 +60,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
 
+        setupApplicationMainMenu()
         setupMenuBar()
         startWatchingOwnAppBundle()
 
         // Wire Overlay callbacks
         let overlay = OverlayWindowController.shared
         overlay.onOpenSettings = { [weak self] in self?.openSettings() }
+        overlay.onOpenAbout = { [weak self] in self?.openAbout() }
         overlay.onOpenPermissionGuide = { [weak self] in self?.openPermissionGuide() }
         overlay.onRestartApp = { [weak self] in self?.restartApp() }
         overlay.onQuitApp = { [weak self] in self?.quitApp() }
@@ -312,6 +315,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
     }
 
+    // MARK: - Top-Left Application Main Menu ( App Basket)
+
+    private func setupApplicationMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App Basket menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "App Basket")
+        appMenu.delegate = self
+
+        let aboutItem = NSMenuItem(title: L10n.t("关于 App Basket", "About App Basket"), action: #selector(openAbout), keyEquivalent: "")
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
+
+        appMenu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(title: L10n.settingsMenu, action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+
+        let permItem = NSMenuItem(title: L10n.permissionsGuide, action: #selector(openPermissionGuide), keyEquivalent: "")
+        permItem.target = self
+        appMenu.addItem(permItem)
+
+        appMenu.addItem(.separator())
+
+        let loginItem = NSMenuItem(title: L10n.launchAtLogin, action: #selector(toggleLaunchAtLogin(_:)), keyEquivalent: "")
+        loginItem.target = self
+        loginItem.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        appMenu.addItem(loginItem)
+        mainMenuLaunchAtLoginItem = loginItem
+
+        let rescanItem = NSMenuItem(title: L10n.rescanApps, action: #selector(rescanApps), keyEquivalent: "r")
+        rescanItem.target = self
+        appMenu.addItem(rescanItem)
+
+        let restartItem = NSMenuItem(title: L10n.restart, action: #selector(restartApp), keyEquivalent: "")
+        restartItem.target = self
+        appMenu.addItem(restartItem)
+
+        appMenu.addItem(.separator())
+
+        let hideItem = NSMenuItem(title: L10n.t("隐藏 App Basket", "Hide App Basket"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(hideItem)
+
+        let quitItem = NSMenuItem(title: L10n.quitAppBasket, action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Standard Edit menu for search & rename text fields (⌘C / ⌘V / ⌘X / ⌘A / ⌘Z)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: L10n.t("编辑", "Edit"))
+        editMenu.addItem(withTitle: L10n.t("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.t("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: L10n.t("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.t("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.t("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.t("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
     // MARK: - Menu Bar
 
     private func setupMenuBar() {
@@ -342,6 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(withTitle: L10n.openAppBasket, action: #selector(openLaunchpad), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.t("关于 App Basket", "About App Basket"), action: #selector(openAbout), keyEquivalent: "")
         menu.addItem(withTitle: L10n.settingsMenu, action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: L10n.permissionsGuide, action: #selector(openPermissionGuide), keyEquivalent: "")
         menu.addItem(.separator())
@@ -364,7 +436,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        launchAtLoginMenuItem?.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        let state: NSControl.StateValue = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        launchAtLoginMenuItem?.state = state
+        mainMenuLaunchAtLoginItem?.state = state
     }
 
     @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
@@ -379,7 +453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             // Registration requires the app bundle to be in /Applications on some macOS versions
         }
         let enabled = (SMAppService.mainApp.status == .enabled)
-        sender.state = enabled ? .on : .off
+        let state: NSControl.StateValue = enabled ? .on : .off
+        launchAtLoginMenuItem?.state = state
+        mainMenuLaunchAtLoginItem?.state = state
         OverlayWindowController.shared.state.launchAtLogin = enabled
     }
 
@@ -387,7 +463,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         OverlayWindowController.shared.show()
     }
 
+    @objc func openAbout() {
+        SettingsNavigationState.shared.selectedTab = .about
+        presentSettingsWindow()
+    }
+
     @objc func openSettings() {
+        if SettingsNavigationState.shared.selectedTab == .about {
+            SettingsNavigationState.shared.selectedTab = .general
+        }
+        presentSettingsWindow()
+    }
+
+    private func presentSettingsWindow() {
         if settingsWindow == nil {
             let hosting = NSHostingController(
                 rootView: SettingsView(

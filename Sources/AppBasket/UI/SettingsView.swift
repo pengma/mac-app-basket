@@ -32,8 +32,13 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class SettingsViewModel: ObservableObject {
+final class SettingsNavigationState: ObservableObject {
+    static let shared = SettingsNavigationState()
     @Published var selectedTab: SettingsTab = .general
+}
+
+@MainActor
+final class SettingsViewModel: ObservableObject {
     @Published var launchAtLogin: Bool = false
     @Published var statusMessage: String?
 }
@@ -41,6 +46,7 @@ final class SettingsViewModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var permManager = PermissionManager.shared
+    @ObservedObject var nav = SettingsNavigationState.shared
     @StateObject private var vm = SettingsViewModel()
     let onOpenPermissionGuide: () -> Void
     let onUpdateMenuBarIcon: () -> Void
@@ -52,20 +58,20 @@ struct SettingsView: View {
             HStack(spacing: 6) {
                 ForEach(SettingsTab.allCases) { tab in
                     Button {
-                        vm.selectedTab = tab
+                        nav.selectedTab = tab
                     } label: {
                         VStack(spacing: 4) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 18, weight: .regular))
                             Text(tab.title)
-                                .font(.system(size: 11.5, weight: vm.selectedTab == tab ? .semibold : .regular))
+                                .font(.system(size: 11.5, weight: nav.selectedTab == tab ? .semibold : .regular))
                         }
-                        .foregroundColor(vm.selectedTab == tab ? .accentColor : .secondary)
+                        .foregroundColor(nav.selectedTab == tab ? .accentColor : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(vm.selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
+                                .fill(nav.selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
                         )
                     }
                     .buttonStyle(.plain)
@@ -79,7 +85,7 @@ struct SettingsView: View {
 
             // Tab Content
             Group {
-                switch vm.selectedTab {
+                switch nav.selectedTab {
                 case .general:
                     generalTab
                 case .appearance:
@@ -367,7 +373,9 @@ struct SettingsView: View {
     // MARK: - About Tab
 
     private var aboutTab: some View {
-        VStack(spacing: 16) {
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return VStack(spacing: 14) {
             Spacer()
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
@@ -377,15 +385,22 @@ struct SettingsView: View {
             Text("App Basket")
                 .font(.system(size: 22, weight: .bold))
 
-            Text("Version 1.0.0")
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
+            VStack(spacing: 5) {
+                Text(L10n.t("版本 \(shortVersion) (Build \(buildVersion))", "Version \(shortVersion) (Build \(buildVersion))"))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(.primary)
+
+                Text(L10n.t("开发者：Mark Ma", "Developer: Mark Ma"))
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+            }
 
             Text(L10n.aboutSubtitle)
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 44)
+                .padding(.top, 4)
 
             Spacer()
         }

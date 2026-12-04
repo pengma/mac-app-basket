@@ -60,6 +60,7 @@ struct LaunchpadView: View {
     let onDismiss: () -> Void
     let onLaunchApp: (AppItem) -> Void
     let onOpenSettings: () -> Void
+    let onOpenAbout: () -> Void
     let onOpenPermissionGuide: () -> Void
     let onRestartApp: () -> Void
     let onQuitApp: () -> Void
@@ -541,6 +542,12 @@ struct LaunchpadView: View {
 
     private func moreOptionsMenu(badgeColor: Color, iconSize: CGFloat) -> some View {
         Menu {
+            Button {
+                onOpenAbout()
+            } label: {
+                Label(L10n.t("关于 App Basket", "About App Basket"), systemImage: "info.circle")
+            }
+
             Button {
                 onOpenSettings()
             } label: {

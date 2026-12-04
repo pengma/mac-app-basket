@@ -51,9 +51,15 @@ private final class LaunchpadPanel: NSPanel {
     var onHorizontalScrollEvent: ((NSEvent) -> Void)?
     var onOpenSettingsShortcut: (() -> Void)?
     var onQuitShortcut: (() -> Void)?
+    var onResignKey: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func resignKey() {
+        super.resignKey()
+        onResignKey?()
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "," {
@@ -115,6 +121,7 @@ final class OverlayWindowController {
     let state = OverlayState()
     let pagerScrollState = PagerScrollState()
     var onOpenSettings: (() -> Void)?
+    var onOpenAbout: (() -> Void)?
     var onOpenPermissionGuide: (() -> Void)?
     var onRestartApp: (() -> Void)?
     var onQuitApp: (() -> Void)?
@@ -140,7 +147,7 @@ final class OverlayWindowController {
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.bundleIdentifier == "com.apple.screencaptureui" else { return }
+                  Self.isScreenshotRelatedBundleID(app.bundleIdentifier) else { return }
             Task { @MainActor in
                 self?.adjustLevelForScreenshotUI()
                 self?.startScreenshotMonitorTimer()
@@ -151,26 +158,74 @@ final class OverlayWindowController {
             let bid = app.bundleIdentifier ?? ""
             Task { @MainActor in
                 guard let self, self.isVisible else { return }
-                if bid == "com.apple.screencaptureui" {
-                    // User clicked the floating screenshot thumbnail to open Markup/Preview editor:
-                    // immediately drop panel behind normal windows so the editor stays cleanly on top.
-                    self.adjustLevelForScreenshotUI(forceBehindEditor: true)
+                if Self.isScreenshotRelatedBundleID(bid) {
+                    self.yieldBehindExternalWindows()
                     self.startScreenshotMonitorTimer()
-                } else if bid != Bundle.main.bundleIdentifier && LayoutStore.shared.config.displayMode == .window {
-                    // In Window mode, clicking any app on the Dock (or switching to another app)
-                    // automatically dismisses the floating window so the user can use that app right away.
-                    self.hide()
+                } else if bid != Bundle.main.bundleIdentifier {
+                    if LayoutStore.shared.config.displayMode == .window {
+                        // In Window mode, clicking any app on the Dock (or switching to another app)
+                        // automatically dismisses the floating window so the user can use that app right away.
+                        self.hide()
+                    } else {
+                        // In Fullscreen mode, if another app or system preview/markup window activates,
+                        // yield below normal windows so it is immediately visible.
+                        self.yieldBehindExternalWindows()
+                    }
                 }
             }
         }
         ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.bundleIdentifier == "com.apple.screencaptureui" else { return }
+                  Self.isScreenshotRelatedBundleID(app.bundleIdentifier) else { return }
             Task { @MainActor in
                 self?.stopScreenshotMonitorTimer()
                 self?.syncPanelAppearance()
             }
         }
+
+        // Catch LSUIElement / XPC windows (such as QuickLookUIService Markup opened when clicking
+        // the floating screenshot thumbnail) that steal focus without firing standard app activation.
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isVisible else { return }
+                self.yieldBehindExternalWindows()
+                self.startScreenshotMonitorTimer()
+            }
+        }
+        nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isVisible else { return }
+                self.syncPanelAppearance()
+            }
+        }
+    }
+
+    private nonisolated static func isScreenshotRelatedBundleID(_ bid: String?) -> Bool {
+        guard let bid = bid?.lowercased() else { return false }
+        return bid == "com.apple.screencaptureui"
+            || bid.contains("screencapture")
+            || bid.contains("quicklook")
+    }
+
+    private nonisolated static func isScreenshotRelatedWindowOwner(_ ownerName: String) -> Bool {
+        let lower = ownerName.lowercased()
+        return lower.contains("screencapture")
+            || lower.contains("screenshot")
+            || lower.contains("截屏")
+            || lower.contains("quicklook")
+            || lower.contains("markup")
+    }
+
+    /// Immediately lowers the overlay panel strictly below normal macOS windows (layer -1)
+    /// so clicked screenshot Markup/QuickLook windows always stay cleanly in front.
+    private func yieldBehindExternalWindows() {
+        guard let panel, isVisible else { return }
+        let behindNormalLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.normalWindow)) - 1)
+        if panel.level != behindNormalLevel {
+            panel.level = behindNormalLevel
+        }
+        panel.orderBack(nil)
     }
 
     private func startScreenshotMonitorTimer() {
@@ -178,11 +233,15 @@ final class OverlayWindowController {
         screenshotMonitorTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                let running = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty
-                if !running {
+                if !self.isVisible {
+                    self.stopScreenshotMonitorTimer()
+                    return
+                }
+                let hasScreenshotProcess = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty
+                if !hasScreenshotProcess && NSApp.isActive {
                     self.stopScreenshotMonitorTimer()
                     self.syncPanelAppearance()
-                } else if self.isVisible {
+                } else {
                     self.adjustLevelForScreenshotUI()
                 }
             }
@@ -194,27 +253,30 @@ final class OverlayWindowController {
         screenshotMonitorTimer = nil
     }
 
-    /// Ensures macOS Screenshot HUD, post-capture floating thumbnail, AND the Markup editor window
-    /// (opened when clicking the thumbnail, which sits at normal window layer 0) always stay in front of App Basket.
-    private func adjustLevelForScreenshotUI(forceBehindEditor: Bool = false) {
+    /// Ensures macOS Screenshot HUD, post-capture floating thumbnail, AND the QuickLook/Markup editor
+    /// opened when clicking the thumbnail always stay in front of App Basket.
+    private func adjustLevelForScreenshotUI() {
         guard let panel else { return }
         let baseLevel: NSWindow.Level = (LayoutStore.shared.config.displayMode == .fullscreen)
             ? Self.overlayWindowLevel
             : .floating
 
-        let scApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui")
-        guard !scApps.isEmpty else {
-            if panel.level != baseLevel { panel.level = baseLevel }
+        // If App Basket is no longer the active app (e.g., user clicked the screenshot thumbnail
+        // and QuickLook/Markup editor took focus), stay strictly behind normal windows.
+        if !NSApp.isActive {
+            yieldBehindExternalWindows()
             return
         }
 
-        let scIsActive = scApps.contains { $0.isActive }
+        let scApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui")
         let scPIDs = Set(scApps.map { $0.processIdentifier })
         var minScreenshotLayer: Int? = nil
         if let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
             for info in infoList {
-                guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, scPIDs.contains(pid),
-                      let layer = info[kCGWindowLayer as String] as? Int, layer >= 0 else { continue }
+                let pid = info[kCGWindowOwnerPID as String] as? pid_t ?? 0
+                let ownerName = info[kCGWindowOwnerName as String] as? String ?? ""
+                guard scPIDs.contains(pid) || Self.isScreenshotRelatedWindowOwner(ownerName) else { continue }
+                guard let layer = info[kCGWindowLayer as String] as? Int, layer >= 0 else { continue }
                 if let bounds = info[kCGWindowBounds as String] as? [String: Any],
                    let w = bounds["Width"] as? CGFloat, let h = bounds["Height"] as? CGFloat,
                    w > 20, h > 20 {
@@ -224,16 +286,6 @@ final class OverlayWindowController {
         }
 
         let normalLevel = Int(CGWindowLevelForKey(.normalWindow))
-        let behindNormalLevel = NSWindow.Level(rawValue: normalLevel - 1) // -1: above desktop, strictly below normal windows (0)
-
-        if forceBehindEditor || scIsActive {
-            if panel.level != behindNormalLevel {
-                panel.level = behindNormalLevel
-            }
-            panel.orderBack(nil)
-            return
-        }
-
         if let scLayer = minScreenshotLayer, scLayer <= baseLevel.rawValue {
             let target = NSWindow.Level(rawValue: scLayer - 1)
             if panel.level != target {
@@ -420,6 +472,16 @@ final class OverlayWindowController {
             self?.onQuitApp?()
         }
 
+        p.onResignKey = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.isVisible else { return }
+                if !NSApp.isActive || (NSApp.keyWindow == nil && !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty) {
+                    self.yieldBehindExternalWindows()
+                    self.startScreenshotMonitorTimer()
+                }
+            }
+        }
+
         p.onEscape = { [weak self] in
             guard let self else { return }
             if self.state.uninstallPermissionErrorApp != nil {
@@ -472,6 +534,9 @@ final class OverlayWindowController {
             },
             onOpenSettings: { [weak self] in
                 self?.onOpenSettings?()
+            },
+            onOpenAbout: { [weak self] in
+                self?.onOpenAbout?()
             },
             onOpenPermissionGuide: { [weak self] in
                 self?.onOpenPermissionGuide?()
