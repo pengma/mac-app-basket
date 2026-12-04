@@ -41,7 +41,7 @@ final class OverlayState: ObservableObject {
 private final class LaunchpadPanel: NSPanel {
     var onEscape: (() -> Void)?
     var onPageDelta: ((Int) -> Void)?
-    var onHorizontalScroll: ((CGFloat) -> Void)?
+    var onHorizontalScrollEvent: ((NSEvent) -> Void)?
     var onOpenSettingsShortcut: (() -> Void)?
     var onQuitShortcut: (() -> Void)?
 
@@ -82,8 +82,8 @@ private final class LaunchpadPanel: NSPanel {
 
     override func scrollWheel(with event: NSEvent) {
         if LayoutStore.shared.config.browseStyle == .paged,
-           abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 2 {
-            onHorizontalScroll?(event.scrollingDeltaX)
+           abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) || event.phase == .began || event.phase == .ended || event.phase == .cancelled {
+            onHorizontalScrollEvent?(event)
         } else {
             super.scrollWheel(with: event)
         }
@@ -102,7 +102,8 @@ final class OverlayWindowController {
 
     private var panel: LaunchpadPanel?
     private var scrollAccumulator: CGFloat = 0
-    private var lastPageSwipeTime: TimeInterval = 0
+    private var didSwipeInCurrentGesture = false
+    private var lastDiscreteSwipeTime: TimeInterval = 0
     private var isVisible = false
 
     private init() {}
@@ -127,13 +128,13 @@ final class OverlayWindowController {
 
         if panel == nil {
             createPanel(for: targetScreen)
-        } else {
+        } else if panel?.frame != targetScreen.frame {
             panel?.setFrame(targetScreen.frame, display: false)
         }
 
         guard let panel else { return }
 
-        // Attach SwiftUI hierarchy only while visible -> 0% GPU / Liquid Glass overhead when idle
+        // Keep hosting view warm across show/hide for silky-smooth instant animation
         if panel.contentView == nil {
             attachContentView(to: panel, size: targetScreen.frame.size)
         }
@@ -151,11 +152,11 @@ final class OverlayWindowController {
 
         state.isAppearing = false
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.90)) {
             state.isAppearing = true
         }
     }
@@ -163,19 +164,17 @@ final class OverlayWindowController {
     func hide() {
         guard isVisible, let panel else { return }
         isVisible = false
-        withAnimation(.easeIn(duration: 0.16)) {
+        withAnimation(.easeOut(duration: 0.14)) {
             state.isAppearing = false
         }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
+            ctx.duration = 0.15
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.isVisible else { return }
                 self.panel?.orderOut(nil)
-                // Release GPU glass/blur layers & SwiftUI tree while hidden for ultra-low idle energy
-                self.panel?.contentView = nil
                 self.state.resetTransientState()
             }
         })
@@ -246,10 +245,11 @@ final class OverlayWindowController {
             self?.stepPage(delta: delta)
         }
 
-        p.onHorizontalScroll = { [weak self] deltaX in
-            self?.handleHorizontalScroll(deltaX)
+        p.onHorizontalScrollEvent = { [weak self] event in
+            self?.handleHorizontalScrollEvent(event)
         }
 
+        attachContentView(to: p, size: screen.frame.size)
         self.panel = p
     }
 
@@ -296,27 +296,54 @@ final class OverlayWindowController {
         guard total > 1 else { return }
         let next = min(max(0, state.currentPage + delta), total - 1)
         if next != state.currentPage {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) {
                 state.currentPage = next
             }
         }
     }
 
-    private func handleHorizontalScroll(_ deltaX: CGFloat) {
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastPageSwipeTime < 0.32 {
-            scrollAccumulator = 0
+    /// Strict 1-swipe = 1-page trackpad handler: completely ignores momentum/inertia events.
+    private func handleHorizontalScrollEvent(_ event: NSEvent) {
+        // Never turn pages on momentum / inertia tail after fingers lift
+        if !event.momentumPhase.isEmpty {
             return
         }
-        scrollAccumulator += deltaX
-        if scrollAccumulator < -36 {
-            lastPageSwipeTime = now
+
+        if event.phase == .began {
             scrollAccumulator = 0
-            stepPage(delta: 1)
-        } else if scrollAccumulator > 36 {
-            lastPageSwipeTime = now
+            didSwipeInCurrentGesture = false
+            return
+        }
+
+        if event.phase == .ended || event.phase == .cancelled {
             scrollAccumulator = 0
-            stepPage(delta: -1)
+            didSwipeInCurrentGesture = false
+            return
+        }
+
+        // Trackpad active gesture (.changed)
+        if event.phase == .changed {
+            guard !didSwipeInCurrentGesture else { return }
+            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return }
+            scrollAccumulator += event.scrollingDeltaX
+            if scrollAccumulator <= -45 {
+                didSwipeInCurrentGesture = true
+                scrollAccumulator = 0
+                stepPage(delta: 1)
+            } else if scrollAccumulator >= 45 {
+                didSwipeInCurrentGesture = true
+                scrollAccumulator = 0
+                stepPage(delta: -1)
+            }
+            return
+        }
+
+        // Discrete scroll-wheel mouse (phase is empty)
+        if event.phase.isEmpty && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 2 {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastDiscreteSwipeTime >= 0.45 else { return }
+            lastDiscreteSwipeTime = now
+            stepPage(delta: event.scrollingDeltaX < 0 ? 1 : -1)
         }
     }
 

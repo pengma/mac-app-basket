@@ -1,13 +1,72 @@
 import Foundation
 import AppKit
 
+struct ScannedAppsResult {
+    let mainApps: [AppItem]
+    let utilityApps: [AppItem]
+    let otherApps: [AppItem]
+    let gameApps: [AppItem]
+
+    var allApps: [AppItem] {
+        mainApps + utilityApps + otherApps + gameApps
+    }
+}
+
 enum AppScanner {
     private static let excludedBundleIDs: Set<String> = [
         "com.appbasket.app",
-        "com.pinchpad.app"
+        "com.pinchpad.app",
+        "com.apple.launchpad.launcher",
+        "com.apple.exposelauncher"
     ]
 
-    static func scanAllApps() -> (mainApps: [AppItem], utilityApps: [AppItem]) {
+    /// Standard macOS "Other" folder bundle identifiers (matching macOS Launchpad & LaunchOS).
+    private static let otherFolderBundleIDs: Set<String> = [
+        "com.apple.QuickTimePlayerX",
+        "com.apple.Automator",
+        "com.apple.FontBook",
+        "com.apple.VoiceMemos",
+        "com.apple.Stickies",
+        "com.apple.Image_Capture",
+        "com.apple.Dictionary",
+        "com.apple.grapher",
+        "com.apple.shortcuts",
+        "com.apple.TextEdit",
+        "com.apple.DigitalColorMeter",
+        "com.apple.ScriptEditor2",
+        "com.apple.backup.launcher",
+        "com.apple.Siri.launcher",
+        "com.apple.siri.launcher",
+        "com.apple.DVDPlayer",
+        "com.apple.BluetoothFileExchange",
+        "com.apple.Preview",
+        "com.apple.PhotoBooth",
+        "com.apple.stocks",
+        "com.apple.weather"
+    ]
+
+    private static let otherFolderNames: Set<String> = [
+        "QuickTime Player",
+        "Automator",
+        "Font Book",
+        "Voice Memos",
+        "Stickies",
+        "Image Capture",
+        "Dictionary",
+        "Grapher",
+        "Shortcuts",
+        "TextEdit",
+        "Script Editor",
+        "Time Machine",
+        "Siri"
+    ]
+
+    private static let gameBundleIDs: Set<String> = [
+        "com.apple.Chess",
+        "com.apple.Games"
+    ]
+
+    static func scanAllApps() -> ScannedAppsResult {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
 
@@ -26,6 +85,7 @@ enum AppScanner {
 
         var seenPaths = Set<String>()
         var seenBundleIDs = Set<String>()
+        var seenNamesInSystem = Set<String>()
 
         func collectApps(in directory: String, recursiveDepth: Int = 1) -> [AppItem] {
             var results: [AppItem] = []
@@ -38,10 +98,19 @@ enum AppScanner {
 
                 if item.hasSuffix(".app") {
                     if let app = makeAppItem(at: fullPath) {
+                        let resolvedPath = URL(fileURLWithPath: fullPath).resolvingSymlinksInPath().path
+                        let isSystemDupName = fullPath.hasPrefix("/System/") && seenNamesInSystem.contains(app.name)
+
                         if !seenPaths.contains(app.bundlePath) &&
+                           !seenPaths.contains(resolvedPath) &&
+                           !isSystemDupName &&
                            (app.bundleIdentifier.isEmpty || !seenBundleIDs.contains(app.bundleIdentifier)) &&
                            !excludedBundleIDs.contains(app.bundleIdentifier) {
                             seenPaths.insert(app.bundlePath)
+                            seenPaths.insert(resolvedPath)
+                            if fullPath.hasPrefix("/System/") {
+                                seenNamesInSystem.insert(app.name)
+                            }
                             if !app.bundleIdentifier.isEmpty {
                                 seenBundleIDs.insert(app.bundleIdentifier)
                             }
@@ -51,7 +120,6 @@ enum AppScanner {
                 } else if recursiveDepth > 0 {
                     var isDir: ObjCBool = false
                     if fm.fileExists(atPath: fullPath, isDirectory: &isDir), isDir.boolValue {
-                        // Skip Utilities here if scanning primaryDirs, we handle Utilities separately
                         if fullPath == "/System/Applications/Utilities" || fullPath == "/Applications/Utilities" {
                             continue
                         }
@@ -62,9 +130,9 @@ enum AppScanner {
             return results
         }
 
-        var mainApps: [AppItem] = []
+        var rawMain: [AppItem] = []
         for dir in primaryDirs {
-            mainApps.append(contentsOf: collectApps(in: dir, recursiveDepth: 1))
+            rawMain.append(contentsOf: collectApps(in: dir, recursiveDepth: 1))
         }
 
         var utilityApps: [AppItem] = []
@@ -72,11 +140,39 @@ enum AppScanner {
             utilityApps.append(contentsOf: collectApps(in: dir, recursiveDepth: 0))
         }
 
-        // Sort: System/Apple apps or localized alphabetical
+        var mainApps: [AppItem] = []
+        var otherApps: [AppItem] = []
+        var gameApps: [AppItem] = []
+
+        for app in rawMain {
+            let isGame = gameBundleIDs.contains(app.bundleIdentifier)
+                || (app.category?.hasPrefix("public.app-category.games") == true)
+                || app.englishName == "Chess"
+                || app.englishName == "Games"
+
+            let isOther = otherFolderBundleIDs.contains(app.bundleIdentifier)
+                || otherFolderNames.contains(app.englishName)
+
+            if isGame {
+                gameApps.append(app)
+            } else if isOther {
+                otherApps.append(app)
+            } else {
+                mainApps.append(app)
+            }
+        }
+
         mainApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         utilityApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        otherApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        gameApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
-        return (mainApps, utilityApps)
+        return ScannedAppsResult(
+            mainApps: mainApps,
+            utilityApps: utilityApps,
+            otherApps: otherApps,
+            gameApps: gameApps
+        )
     }
 
     private static func makeAppItem(at path: String) -> AppItem? {

@@ -246,8 +246,15 @@ final class LayoutStore: ObservableObject {
            let savedPages = try? JSONDecoder().decode([[GridEntry]].self, from: data),
            !savedPages.isEmpty {
             self.pages = savedPages
-            rescanApps(preserveLayout: true)
+            if !config.hasMigratedDefaultFolders {
+                config.hasMigratedDefaultFolders = true
+                // Rebuild default folders (Utilities, Other, Games) once so existing flat layout shows folders cleanly
+                rescanApps(preserveLayout: false)
+            } else {
+                rescanApps(preserveLayout: true)
+            }
         } else {
+            config.hasMigratedDefaultFolders = true
             rescanApps(preserveLayout: false)
         }
     }
@@ -255,21 +262,35 @@ final class LayoutStore: ObservableObject {
     func rescanApps(preserveLayout: Bool = true) {
         addedDateCache.removeAll()
         accessDateCache.removeAll()
-        let (mainApps, utilityApps) = AppScanner.scanAllApps()
-        let allScanned = mainApps + utilityApps
+        let scanned = AppScanner.scanAllApps()
+        let allScanned = scanned.allApps
         allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
 
         let hidden = config.hiddenBundlePaths
-        let visibleMain = mainApps.filter { !hidden.contains($0.bundlePath) }
-        let visibleUtilities = utilityApps.filter { !hidden.contains($0.bundlePath) }
-        let visibleAll = visibleMain + visibleUtilities
+        let visibleMain = scanned.mainApps.filter { !hidden.contains($0.bundlePath) }
+        let visibleUtilities = scanned.utilityApps.filter { !hidden.contains($0.bundlePath) }
+        let visibleOther = scanned.otherApps.filter { !hidden.contains($0.bundlePath) }
+        let visibleGames = scanned.gameApps.filter { !hidden.contains($0.bundlePath) }
+        let visibleAll = visibleMain + visibleUtilities + visibleOther + visibleGames
         let visibleByPath = Dictionary(uniqueKeysWithValues: visibleAll.map { ($0.bundlePath, $0) })
 
         if !preserveLayout || pages.isEmpty {
-            var entries: [GridEntry] = visibleMain.map { .app($0) }
+            // Put Apple system apps first, then Utilities/Other/Games folders, then third-party apps (matching LaunchOS Fig 10)
+            let appleMain = visibleMain.filter { $0.bundlePath.hasPrefix("/System/") || $0.bundleIdentifier.hasPrefix("com.apple.") }
+            let thirdPartyMain = visibleMain.filter { !($0.bundlePath.hasPrefix("/System/") || $0.bundleIdentifier.hasPrefix("com.apple.")) }
+
+            var entries: [GridEntry] = appleMain.map { .app($0) }
             if !visibleUtilities.isEmpty {
                 entries.append(.folder(FolderItem(name: L10n.utilitiesFolder, apps: visibleUtilities)))
             }
+            if !visibleOther.isEmpty {
+                entries.append(.folder(FolderItem(name: L10n.otherFolder, apps: visibleOther)))
+            }
+            if !visibleGames.isEmpty {
+                entries.append(.folder(FolderItem(name: L10n.gamesFolder, apps: visibleGames)))
+            }
+            entries.append(contentsOf: thirdPartyMain.map { .app($0) })
+
             pages = chunk(entries, capacity: config.gridDensity.pageCapacity)
             saveLayout()
             return

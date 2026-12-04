@@ -30,12 +30,32 @@ enum L10n {
     static var confirm: String { t("确定", "Confirm") }
     static var save: String { t("保存", "Save") }
     static var utilitiesFolder: String { t("实用工具", "Utilities") }
+    static var otherFolder: String { t("其他", "Other") }
+    static var gamesFolder: String { t("游戏", "Games") }
     static var newFolder: String { t("新建文件夹", "New Folder") }
     static var newFolderEllipsis: String { t("新建文件夹...", "New Folder...") }
     static var folderNamePlaceholder: String { t("文件夹名称", "Folder Name") }
     static var renameFolderTitle: String { t("重命名文件夹", "Rename Folder") }
     static var mergeToFolder: String { t("合并为文件夹", "Merge into Folder") }
     static var createFolderHint: String { t("输入自定义文件夹名称后，所选应用将合并至该文件夹。", "Enter a custom folder name to group the selected apps.") }
+
+    // Smart Uninstaller
+    static var uninstallCatApp: String { t("应用文件", "Application") }
+    static var uninstallCatSupport: String { t("支持文件", "Support Files") }
+    static var uninstallCatCache: String { t("缓存", "Caches") }
+    static var selectAll: String { t("全部", "All") }
+    static var scanningRelatedFiles: String { t("正在扫描关联的支持文件与缓存...", "Scanning related support & cache files...") }
+    static var fullDiskAccessBanner: String {
+        t("开启「完全磁盘访问权限」并重启 App Basket 后，可完整扫描并清理所有关联缓存与支持文件。",
+          "Grant Full Disk Access and restart App Basket to scan and remove all related support & cache files.")
+    }
+    static var fullDiskAccessRequiredTitle: String { t("需要完全磁盘访问权限", "Full Disk Access Required") }
+    static var fullDiskAccessRequiredMessage: String {
+        t("请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中勾选 App Basket，开启后重启 App Basket 即可生效并彻底清理应用及残留文件。",
+          "Enable App Basket in System Settings → Privacy & Security → Full Disk Access, then restart App Basket for it to take effect.")
+    }
+    static var restartToApply: String { t("重启 App Basket 生效", "Restart App Basket") }
+    static var continueAnyway: String { t("仍继续卸载", "Continue Anyway") }
 
     static var sortBy: String { t("排序方式", "Sort By") }
     static var sortCustom: String { t("自定义", "Custom") }

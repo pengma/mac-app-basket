@@ -9,7 +9,18 @@ struct AppBasketApp: App {
 
     var body: some Scene {
         Settings {
-            EmptyView()
+            SettingsView(
+                store: LayoutStore.shared,
+                onOpenPermissionGuide: {
+                    appDelegate.openPermissionGuide()
+                },
+                onUpdateMenuBarIcon: {
+                    appDelegate.updateMenuBarIcon()
+                },
+                onRestartApp: {
+                    appDelegate.restartApp()
+                }
+            )
         }
     }
 }
@@ -45,6 +56,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         overlay.onRestartApp = { [weak self] in self?.restartApp() }
         overlay.onQuitApp = { [weak self] in self?.quitApp() }
 
+        // Pre-warm first page app icons in background so first fullscreen open is instantaneous
+        let firstPagePaths: [String] = store.displayedPages().first?.flatMap { entry -> [String] in
+            switch entry {
+            case .app(let app): return [app.bundlePath]
+            case .folder(let folder): return folder.apps.prefix(9).map { $0.bundlePath }
+            }
+        } ?? []
+        DispatchQueue.main.async {
+            for path in firstPagePaths {
+                _ = IconCache.shared.icon(for: path)
+            }
+        }
+
         // Configure Trackpad pinch gesture (automatically stays stopped if mode == .off)
         let gestureMgr = TrackpadGestureManager.shared
         gestureMgr.sensitivity = store.config.pinchSensitivity
@@ -70,19 +94,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Check whether macOS launched us silently as a Login Item at boot
         let launchedAsLoginItem = isLaunchedAsLoginItem()
 
-        // Automatically guide user on first launch if Input Monitoring isn't granted
+        // Keep guiding user on manual launch until Input Monitoring is actually granted
         PermissionManager.shared.refresh()
-        if !PermissionManager.shared.hasInputMonitoring && !store.config.hasShownPermissionGuide {
-            store.config.hasShownPermissionGuide = true
-            if !launchedAsLoginItem {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        if !launchedAsLoginItem {
+            if !PermissionManager.shared.hasInputMonitoring {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                     self?.openPermissionGuide()
                 }
-            }
-        } else if !launchedAsLoginItem {
-            // When user clicks App Basket.app to launch it again, immediately show in last saved Fullscreen/Window mode
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                OverlayWindowController.shared.show()
+            } else {
+                // Immediately open in last saved Fullscreen or Window mode
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                    OverlayWindowController.shared.show()
+                }
             }
         }
     }
@@ -127,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    // MARK: - Dock Right-Click Menu (All Apps & Folders)
+    // MARK: - Dock Right-Click Menu (All Apps & Folders with crisp rasterized icons)
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let store = LayoutStore.shared
@@ -138,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             .flatMap { $0 }
             .sorted { store.displayName(for: $0).localizedStandardCompare(store.displayName(for: $1)) == .orderedAscending }
 
-        let folderIcon = menuIcon(from: NSWorkspace.shared.icon(for: .folder))
+        let folderIcon = rasterizedMenuIcon(from: NSWorkspace.shared.icon(for: .folder))
 
         for entry in entries {
             switch entry {
@@ -168,14 +191,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         item.target = self
         item.representedObject = app
         let rawIcon = IconCache.shared.icon(for: app.bundlePath)
-        item.image = menuIcon(from: rawIcon)
+        item.image = rasterizedMenuIcon(from: rawIcon)
         return item
     }
 
-    private func menuIcon(from source: NSImage, size: CGFloat = 18) -> NSImage {
-        let resized = (source.copy() as? NSImage) ?? NSImage(size: NSSize(width: size, height: size))
-        resized.size = NSSize(width: size, height: size)
-        return resized
+    /// Rasterizes NSISIconImageRep into a concrete bitmap NSImage so icons reliably cross XPC to the macOS Dock process.
+    private func rasterizedMenuIcon(from source: NSImage, size: CGFloat = 18) -> NSImage {
+        let px = Int(size * 2) // 2x Retina
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px,
+            pixelsHigh: px,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            let fallback = (source.copy() as? NSImage) ?? NSImage(size: NSSize(width: size, height: size))
+            fallback.size = NSSize(width: size, height: size)
+            return fallback
+        }
+        rep.size = NSSize(width: size, height: size)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        source.draw(in: NSRect(x: 0, y: 0, width: size, height: size), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        let out = NSImage(size: NSSize(width: size, height: size))
+        out.addRepresentation(rep)
+        return out
     }
 
     @objc private func launchFromDockMenu(_ sender: NSMenuItem) {
@@ -260,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         OverlayWindowController.shared.show()
     }
 
-    @objc private func openSettings() {
+    @objc func openSettings() {
         if settingsWindow == nil {
             let hosting = NSHostingController(
                 rootView: SettingsView(
@@ -287,13 +335,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc private func openPermissionGuide() {
+    @objc func openPermissionGuide() {
         if permissionWindow == nil {
             let hosting = NSHostingController(
                 rootView: PermissionGuideView(
                     permManager: PermissionManager.shared,
                     onClose: { [weak self] in
                         self?.permissionWindow?.close()
+                        OverlayWindowController.shared.show()
                     }
                 )
             )
@@ -320,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         LayoutStore.shared.rescanApps(preserveLayout: true)
     }
 
-    @objc private func restartApp() {
+    @objc func restartApp() {
         performCleanTeardown()
 
         let pid = ProcessInfo.processInfo.processIdentifier

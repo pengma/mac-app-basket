@@ -5,19 +5,27 @@ struct VisualEffectView: NSViewRepresentable {
     var material: NSVisualEffectView.Material
     var blendingMode: NSVisualEffectView.BlendingMode
     var state: NSVisualEffectView.State = .active
+    var appearanceName: NSAppearance.Name? = nil
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = state
+        configure(view)
         return view
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-        nsView.state = state
+        configure(nsView)
+    }
+
+    private func configure(_ view: NSVisualEffectView) {
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        if let appearanceName {
+            view.appearance = NSAppearance(named: appearanceName)
+        } else {
+            view.appearance = nil
+        }
     }
 }
 
@@ -32,6 +40,7 @@ struct LiquidGlassSurface: View {
     var style: Style = .regular
     var tintColor: NSColor? = nil
     var isInteractive: Bool = false
+    var appearanceName: NSAppearance.Name? = nil
 
     var body: some View {
         if #available(macOS 26.0, *) {
@@ -39,20 +48,22 @@ struct LiquidGlassSurface: View {
                 cornerRadius: cornerRadius,
                 style: style,
                 tintColor: tintColor,
-                isInteractive: isInteractive
+                isInteractive: isInteractive,
+                appearanceName: appearanceName
             )
         } else {
             ZStack {
                 VisualEffectView(
                     material: style == .regular ? .hudWindow : .popover,
-                    blendingMode: .withinWindow
+                    blendingMode: .withinWindow,
+                    appearanceName: appearanceName
                 )
-                Color.white.opacity(style == .regular ? 0.16 : 0.12)
+                Color.white.opacity(style == .regular ? 0.14 : 0.10)
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.white.opacity(0.28), lineWidth: 0.9)
+                    .stroke(Color.white.opacity(0.24), lineWidth: 0.9)
             )
         }
     }
@@ -64,6 +75,7 @@ private struct LiquidGlassNSView: NSViewRepresentable {
     var style: LiquidGlassSurface.Style
     var tintColor: NSColor?
     var isInteractive: Bool
+    var appearanceName: NSAppearance.Name?
 
     func makeNSView(context: Context) -> NSGlassEffectView {
         let view = NSGlassEffectView()
@@ -79,6 +91,11 @@ private struct LiquidGlassNSView: NSViewRepresentable {
         view.cornerRadius = cornerRadius
         view.style = (style == .regular) ? .regular : .clear
         view.tintColor = tintColor
+        if let appearanceName {
+            view.appearance = NSAppearance(named: appearanceName)
+        } else {
+            view.appearance = nil
+        }
         if #available(macOS 27.0, *) {
             view.effectIsInteractive = isInteractive
         }

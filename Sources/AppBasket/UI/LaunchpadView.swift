@@ -67,9 +67,13 @@ struct LaunchpadView: View {
             ZStack {
                 // Backdrop
                 if !isWindowMode {
-                    VisualEffectView(material: .fullScreenUI, blendingMode: .behindWindow)
-                        .ignoresSafeArea()
-                    Color.black.opacity(0.26)
+                    VisualEffectView(
+                        material: .hudWindow,
+                        blendingMode: .behindWindow,
+                        appearanceName: .vibrantDark
+                    )
+                    .ignoresSafeArea()
+                    Color.black.opacity(0.14)
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
                 } else {
@@ -157,11 +161,19 @@ struct LaunchpadView: View {
                         .zIndex(20)
                 }
 
-                // Uninstall Confirmation Modal
+                // Smart Clean Uninstaller Modal
                 if let app = state.uninstallingApp {
-                    uninstallConfirmModal(for: app)
-                        .transition(.scale(scale: 0.92).combined(with: .opacity))
-                        .zIndex(25)
+                    SmartUninstallModalView(
+                        app: app,
+                        displayName: store.displayName(for: app),
+                        onCancel: { state.uninstallingApp = nil },
+                        onRestartApp: onRestartApp,
+                        onConfirmUninstall: { selectedURLs in
+                            performSmartUninstall(app: app, urls: selectedURLs)
+                        }
+                    )
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                    .zIndex(25)
                 }
 
                 // Uninstall Permission Guide Modal
@@ -413,7 +425,7 @@ struct LaunchpadView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.white.opacity(0.75))
+                .foregroundColor(.white.opacity(0.78))
 
             TextField(L10n.searchPlaceholder, text: $state.searchText)
                 .textFieldStyle(.plain)
@@ -433,12 +445,12 @@ struct LaunchpadView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.65))
+                        .foregroundColor(.white.opacity(0.68))
                 }
                 .buttonStyle(.plain)
             }
 
-            moreOptionsMenu(iconColor: .white.opacity(0.78), iconSize: 16)
+            moreOptionsMenu(iconColor: .white.opacity(0.82), iconSize: 16)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -447,10 +459,15 @@ struct LaunchpadView: View {
             LiquidGlassSurface(
                 cornerRadius: 20,
                 style: .regular,
-                tintColor: NSColor.white.withAlphaComponent(0.08),
-                isInteractive: true
+                tintColor: NSColor.black.withAlphaComponent(0.22),
+                isInteractive: true,
+                appearanceName: .vibrantDark
             )
-            .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color.white.opacity(0.20), lineWidth: 0.8)
+            )
+            .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
         )
     }
 
@@ -591,25 +608,15 @@ struct LaunchpadView: View {
             count: colCount
         )
 
-        return HStack(spacing: 0) {
-            if !isWindowMode {
-                pageEdgeButton(direction: -1, enabled: safePage > 0, pageCount: displayedPages.count)
-            }
-
-            LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
-                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    makeTile(entry: entry, page: safePage, index: index)
-                }
-            }
-            .padding(.horizontal, isWindowMode ? 28 : 44)
-            .frame(maxWidth: isWindowMode ? .infinity : 1280)
-            .id("\(safePage)-\(store.config.sortOption.rawValue)")
-            .transition(.opacity)
-
-            if !isWindowMode {
-                pageEdgeButton(direction: 1, enabled: safePage < displayedPages.count - 1, pageCount: displayedPages.count)
+        return LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                makeTile(entry: entry, page: safePage, index: index)
             }
         }
+        .padding(.horizontal, isWindowMode ? 28 : 76)
+        .frame(maxWidth: isWindowMode ? .infinity : 1320)
+        .id("\(safePage)-\(store.config.sortOption.rawValue)")
+        .transition(.opacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -726,21 +733,6 @@ struct LaunchpadView: View {
         )
     }
 
-    private func pageEdgeButton(direction: Int, enabled: Bool, pageCount: Int) -> some View {
-        Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                state.currentPage = min(max(0, state.currentPage + direction), max(0, pageCount - 1))
-            }
-        } label: {
-            Image(systemName: direction < 0 ? "chevron.compact.left" : "chevron.compact.right")
-                .font(.system(size: 32, weight: .light))
-                .foregroundColor(.white.opacity(enabled ? 0.35 : 0.0))
-                .frame(width: 40, height: 220)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-    }
 
     // MARK: - Search Results Grid
 
@@ -823,9 +815,10 @@ struct LaunchpadView: View {
         HStack(spacing: 10) {
             ForEach(0..<pageCount, id: \.self) { idx in
                 Circle()
-                    .fill(idx == activePage ? Color.white : Color.white.opacity(0.35))
-                    .frame(width: 8, height: 8)
-                    .scaleEffect(idx == activePage ? 1.15 : 1.0)
+                    .fill(idx == activePage ? Color.white : Color.white.opacity(0.38))
+                    .frame(width: 7.5, height: 7.5)
+                    .scaleEffect(idx == activePage ? 1.18 : 1.0)
+                    .shadow(color: .black.opacity(0.30), radius: 3, y: 1)
                     .onTapGesture {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
                             state.currentPage = idx
@@ -833,16 +826,8 @@ struct LaunchpadView: View {
                     }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .background(
-            LiquidGlassSurface(
-                cornerRadius: 14,
-                style: .clear,
-                tintColor: NSColor.white.withAlphaComponent(0.06),
-                isInteractive: true
-            )
-        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
     }
 
     // MARK: - Create Custom Folder Modal
@@ -1065,101 +1050,60 @@ struct LaunchpadView: View {
         }
     }
 
-    // MARK: - Uninstall Confirmation Modal
-
-    private func uninstallConfirmModal(for app: AppItem) -> some View {
-        let displayName = store.displayName(for: app)
-        return VStack(spacing: 16) {
-            Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
-                .resizable()
-                .frame(width: 60, height: 60)
-
-            Text(L10n.uninstallConfirmTitle(displayName))
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.white)
-                .multilineTextAlignment(.center)
-
-            Text(L10n.uninstallConfirmMessage)
-                .font(.system(size: 13))
-                .foregroundColor(.white.opacity(0.75))
-                .multilineTextAlignment(.center)
-
-            HStack(spacing: 12) {
-                Button(L10n.cancel) {
-                    state.uninstallingApp = nil
-                }
-                .buttonStyle(.bordered)
-
-                Button(role: .destructive) {
-                    performUninstall(app)
-                } label: {
-                    Text(L10n.moveToTrash)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Color.red.opacity(0.85))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.top, 4)
-        }
-        .padding(24)
-        .frame(width: 360)
-        .background(
-            LiquidGlassSurface(
-                cornerRadius: 24,
-                style: .regular,
-                tintColor: NSColor.black.withAlphaComponent(0.30),
-                isInteractive: false
-            )
-            .shadow(color: .black.opacity(0.45), radius: 30, y: 12)
-        )
-    }
-
-    // MARK: - Uninstall Permission Guide Modal
+    // MARK: - Uninstall Permission Guide Modal (Full Disk Access + Restart)
 
     private func uninstallPermissionModal(for app: AppItem) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Image(systemName: "lock.shield.fill")
-                .font(.system(size: 38))
-                .foregroundColor(.orange)
+                .font(.system(size: 40))
+                .foregroundStyle(.orange)
 
-            Text(L10n.uninstallPermissionTitle)
+            Text(L10n.fullDiskAccessRequiredTitle)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(.primary)
 
-            Text(L10n.uninstallPermissionMessage)
+            Text(L10n.fullDiskAccessRequiredMessage)
                 .font(.system(size: 12.5))
-                .foregroundColor(.white.opacity(0.8))
+                .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
-            VStack(spacing: 8) {
-                Button(L10n.openAppManagementSettings) {
-                    PermissionManager.shared.openAppManagementSettings()
-                    state.uninstallPermissionErrorApp = nil
-                    onDismiss()
+            VStack(spacing: 9) {
+                Button {
+                    PermissionManager.shared.openFullDiskAccessSettings()
+                } label: {
+                    Text(L10n.openFullDiskAccess)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
+                .controlSize(.large)
 
-                Button(L10n.openFullDiskAccess) {
-                    PermissionManager.shared.openFullDiskAccessSettings()
+                Button {
                     state.uninstallPermissionErrorApp = nil
-                    onDismiss()
+                    onRestartApp()
+                } label: {
+                    Text(L10n.restartToApply)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity)
+                .controlSize(.large)
 
-                HStack {
+                HStack(spacing: 14) {
+                    Button(L10n.openAppManagementSettings) {
+                        PermissionManager.shared.openAppManagementSettings()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.accentColor)
+                    .font(.system(size: 12))
+
                     Button(L10n.showInFinder) {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.bundlePath)])
                         state.uninstallPermissionErrorApp = nil
                         onDismiss()
                     }
                     .buttonStyle(.plain)
-                    .foregroundColor(.white.opacity(0.85))
-                    .font(.system(size: 12.5))
+                    .foregroundColor(.secondary)
+                    .font(.system(size: 12))
 
                     Spacer()
 
@@ -1167,33 +1111,44 @@ struct LaunchpadView: View {
                         state.uninstallPermissionErrorApp = nil
                     }
                     .buttonStyle(.plain)
-                    .foregroundColor(.white.opacity(0.7))
+                    .foregroundColor(.secondary)
                     .font(.system(size: 12.5))
                 }
                 .padding(.top, 4)
             }
         }
         .padding(24)
-        .frame(width: 400)
+        .frame(width: 420)
         .background(
             LiquidGlassSurface(
-                cornerRadius: 24,
+                cornerRadius: 22,
                 style: .regular,
-                tintColor: NSColor.black.withAlphaComponent(0.32),
+                tintColor: nil,
                 isInteractive: false
             )
-            .shadow(color: .black.opacity(0.45), radius: 30, y: 12)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 30, y: 12)
     }
 
-    private func performUninstall(_ app: AppItem) {
+    private func performSmartUninstall(app: AppItem, urls: [URL]) {
         state.uninstallingApp = nil
-        switch AppActionService.uninstallApp(app) {
+        guard !urls.isEmpty else { return }
+        let appBundleStdPath = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
+        let includesAppBundle = urls.contains { $0.standardizedFileURL.path == appBundleStdPath }
+
+        switch AppActionService.uninstallItems(urls, app: app) {
         case .success:
-            store.removeAppPermanently(bundlePath: app.bundlePath)
-            if let openID = state.openFolderID, store.folder(withID: openID) == nil {
-                state.openFolderID = nil
-                state.autoFocusFolderTitle = false
+            if includesAppBundle {
+                store.removeAppPermanently(bundlePath: app.bundlePath)
+                if let openID = state.openFolderID, store.folder(withID: openID) == nil {
+                    state.openFolderID = nil
+                    state.autoFocusFolderTitle = false
+                }
             }
         case .failure:
             state.uninstallPermissionErrorApp = app
@@ -1267,19 +1222,24 @@ private struct GridEntryTile: View {
                     .animation(.easeOut(duration: 0.14), value: visual.isHovering)
                     .animation(.easeOut(duration: 0.14), value: dropIntent)
 
-                    // Top-left selection checkmark badge in jiggle mode (for easy folder merging)
-                    if isJiggleMode && isSelectedForFolder, case .app = entry {
+                    // Top-left uninstall X badge in jiggle mode (matches macOS Launchpad / LaunchOS)
+                    if isJiggleMode && canUninstall, case .app(let app) = entry {
                         VStack {
                             HStack {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.accentColor)
-                                        .frame(width: 22, height: 22)
-                                        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .foregroundColor(.white)
+                                Button {
+                                    onRequestUninstall(app)
+                                } label: {
+                                    ZStack {
+                                        Circle()
+                                            .fill(Color.white.opacity(0.92))
+                                            .frame(width: 24, height: 24)
+                                            .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundColor(.black.opacity(0.78))
+                                    }
                                 }
+                                .buttonStyle(.plain)
                                 .offset(x: -6, y: -6)
                                 Spacer()
                             }
@@ -1289,25 +1249,20 @@ private struct GridEntryTile: View {
                         .transition(.scale.combined(with: .opacity))
                     }
 
-                    // Top-right uninstall X badge in jiggle mode
-                    if isJiggleMode && canUninstall, case .app(let app) = entry {
+                    // Top-right selection checkmark badge in jiggle mode (for multi-select folder merging)
+                    if isJiggleMode && isSelectedForFolder, case .app = entry {
                         VStack {
                             HStack {
                                 Spacer()
-                                Button {
-                                    onRequestUninstall(app)
-                                } label: {
-                                    ZStack {
-                                        Circle()
-                                            .fill(Color.white.opacity(0.95))
-                                            .frame(width: 24, height: 24)
-                                            .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(.black.opacity(0.8))
-                                    }
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 22, height: 22)
+                                        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(.white)
                                 }
-                                .buttonStyle(.plain)
                                 .offset(x: 6, y: -6)
                             }
                             Spacer()
@@ -1505,8 +1460,13 @@ private struct FolderPreviewIcon: View {
                 LiquidGlassSurface(
                     cornerRadius: size * 0.22,
                     style: .clear,
-                    tintColor: NSColor.white.withAlphaComponent(0.10),
-                    isInteractive: true
+                    tintColor: NSColor.white.withAlphaComponent(0.12),
+                    isInteractive: true,
+                    appearanceName: .vibrantDark
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                        .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
                 )
                 .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
             }
@@ -1675,7 +1635,7 @@ private struct FolderModalView: View {
                 LazyVGrid(columns: columns, spacing: 22) {
                     ForEach(folder.apps) { app in
                         VStack(spacing: 8) {
-                            ZStack(alignment: .topTrailing) {
+                            ZStack(alignment: .topLeading) {
                                 Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
                                     .resizable()
                                     .interpolation(.high)
@@ -1691,13 +1651,14 @@ private struct FolderModalView: View {
                                             Circle()
                                                 .fill(Color.white.opacity(0.92))
                                                 .frame(width: 22, height: 22)
+                                                .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
                                             Image(systemName: "xmark")
                                                 .font(.system(size: 10, weight: .bold))
                                                 .foregroundColor(.black.opacity(0.8))
                                         }
                                     }
                                     .buttonStyle(.plain)
-                                    .offset(x: 6, y: -6)
+                                    .offset(x: -6, y: -6)
                                 }
                             }
 

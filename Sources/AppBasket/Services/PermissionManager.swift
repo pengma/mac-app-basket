@@ -9,6 +9,7 @@ final class PermissionManager: ObservableObject {
 
     @Published var hasInputMonitoring: Bool = false
     @Published var hasAccessibility: Bool = false
+    @Published var hasFullDiskAccess: Bool = false
 
     private var pollTimer: Timer?
 
@@ -20,10 +21,27 @@ final class PermissionManager: ObservableObject {
         let prevInput = hasInputMonitoring
         hasInputMonitoring = (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted)
         hasAccessibility = AXIsProcessTrusted()
+        hasFullDiskAccess = Self.checkFullDiskAccess()
 
         if !prevInput && hasInputMonitoring {
             TrackpadGestureManager.shared.restart()
         }
+    }
+
+    private static func checkFullDiskAccess() -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let probePaths = [
+            "\(home)/Library/Application Support/com.apple.TCC/TCC.db",
+            "/Library/Application Support/com.apple.TCC/TCC.db",
+            "\(home)/Library/Safari/Bookmarks.plist",
+            "\(home)/Library/Mail"
+        ]
+        for path in probePaths {
+            if FileManager.default.isReadableFile(atPath: path) {
+                return true
+            }
+        }
+        return false
     }
 
     func startPolling() {

@@ -7,6 +7,31 @@ enum UninstallError: Error {
     case failed(String)
 }
 
+enum UninstallFileCategory: String, CaseIterable, Identifiable {
+    case appBundle
+    case support
+    case cache
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .appBundle: return L10n.uninstallCatApp
+        case .support: return L10n.uninstallCatSupport
+        case .cache: return L10n.uninstallCatCache
+        }
+    }
+}
+
+struct UninstallCandidateItem: Identifiable, Hashable {
+    var id: String { url.path }
+    let url: URL
+    let name: String
+    let displayPath: String
+    let sizeBytes: Int64
+    let category: UninstallFileCategory
+}
+
 enum AppActionService {
     /// Returns true if the app is a user-installed app that can be moved to Trash.
     static func isUninstallable(_ app: AppItem) -> Bool {
@@ -14,11 +39,138 @@ enum AppActionService {
         if path.hasPrefix("/System/") || path.hasPrefix("/usr/") {
             return false
         }
-        // Protect Safari & core Apple system apps if somehow symlinked
         if app.bundleIdentifier == "com.apple.Safari" {
             return false
         }
         return FileManager.default.fileExists(atPath: path)
+    }
+
+    /// Scans the app bundle plus related Support Files and Caches for thorough clean uninstallation.
+    static func scanRelatedFiles(for app: AppItem) -> [UninstallCandidateItem] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var results: [UninstallCandidateItem] = []
+        var seenPaths = Set<String>()
+
+        func abbreviate(_ path: String) -> String {
+            if path.hasPrefix(home) {
+                return "~" + path.dropFirst(home.count)
+            }
+            return path
+        }
+
+        func addItem(at path: String, category: UninstallFileCategory) {
+            let std = URL(fileURLWithPath: path).standardizedFileURL
+            guard !seenPaths.contains(std.path), fm.fileExists(atPath: std.path) else { return }
+            seenPaths.insert(std.path)
+            let size = computeDiskSize(of: std)
+            results.append(UninstallCandidateItem(
+                url: std,
+                name: std.lastPathComponent,
+                displayPath: abbreviate(std.path),
+                sizeBytes: size,
+                category: category
+            ))
+        }
+
+        // 1. Main .app bundle
+        addItem(at: app.bundlePath, category: .appBundle)
+
+        // Build safe matching tokens (bundle ID + exact app name if >= 4 chars)
+        let bundleID = app.bundleIdentifier.lowercased()
+        let rawName = app.englishName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let compactName = rawName.replacingOccurrences(of: " ", with: "")
+        let bundleLast = bundleID.split(separator: ".").last.map(String.init) ?? ""
+
+        func matchesApp(_ entryName: String) -> Bool {
+            let lower = entryName.lowercased()
+            if !bundleID.isEmpty && (lower == bundleID || lower.hasPrefix(bundleID + ".") || lower.contains(bundleID)) {
+                return true
+            }
+            if rawName.count >= 4 && (lower == rawName || lower == rawName + ".plist") {
+                return true
+            }
+            if compactName.count >= 5 && (lower == compactName || lower == compactName + ".plist") {
+                return true
+            }
+            if bundleLast.count >= 6 && lower == bundleLast {
+                return true
+            }
+            return false
+        }
+
+        // 2. Support files directories
+        let supportDirs = [
+            "\(home)/Library/Application Support",
+            "\(home)/Library/Containers",
+            "\(home)/Library/Group Containers",
+            "\(home)/Library/Preferences",
+            "\(home)/Library/Saved Application State",
+            "\(home)/Library/Logs",
+            "\(home)/Library/WebKit",
+            "\(home)/Library/HTTPStorages",
+            "\(home)/Library/Application Scripts",
+            "\(home)/Library/LaunchAgents"
+        ]
+
+        for dir in supportDirs {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for item in items where matchesApp(item) {
+                addItem(at: (dir as NSString).appendingPathComponent(item), category: .support)
+            }
+        }
+
+        // 3. Cache directories
+        var cacheDirs = [
+            "\(home)/Library/Caches"
+        ]
+        // Also check user's /var/folders/.../C/ cache directory
+        let tempDir = NSTemporaryDirectory()
+        let varParent = ((tempDir as NSString).deletingLastPathComponent as NSString)
+        let varCaches = varParent.appendingPathComponent("C")
+        if fm.fileExists(atPath: varCaches) {
+            cacheDirs.append(varCaches)
+        }
+
+        for dir in cacheDirs {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for item in items where matchesApp(item) {
+                addItem(at: (dir as NSString).appendingPathComponent(item), category: .cache)
+            }
+        }
+
+        return results
+    }
+
+    static func computeDiskSize(of url: URL) -> Int64 {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            let vals = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey])
+            return Int64(vals?.totalFileAllocatedSize ?? vals?.fileSize ?? 0)
+        }
+        var total: Int64 = 0
+        if let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let fileURL as URL in enumerator {
+                if let vals = try? fileURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey, .isRegularFileKey]),
+                   vals.isRegularFile == true {
+                    total += Int64(vals.totalFileAllocatedSize ?? vals.fileSize ?? 0)
+                }
+            }
+        }
+        return total
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
     }
 
     /// Checks whether the app is currently pinned in the Dock.
@@ -86,13 +238,12 @@ enum AppActionService {
         }
     }
 
-    /// Moves a user-installed app bundle to the Trash.
-    static func uninstallApp(_ app: AppItem) -> Result<Void, UninstallError> {
+    /// Moves a user-installed app bundle and any selected related support/cache files to the Trash.
+    static func uninstallItems(_ urls: [URL], app: AppItem) -> Result<Void, UninstallError> {
         guard isUninstallable(app) else {
             return .failure(.systemAppProtected)
         }
 
-        // Terminate running instances of this app gracefully if running
         if !app.bundleIdentifier.isEmpty {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIdentifier)
             for instance in running {
@@ -100,24 +251,40 @@ enum AppActionService {
             }
         }
 
-        let url = URL(fileURLWithPath: app.bundlePath)
-        do {
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            return .success(())
-        } catch let error as NSError {
-            // Check POSIX EACCES (13), EPERM (1), Cocoa NSFileWriteNoPermissionError (513)
-            let isPermError =
-                (error.domain == NSCocoaErrorDomain && (error.code == NSFileWriteNoPermissionError || error.code == NSFileReadNoPermissionError || error.code == 513 || error.code == 642))
-                || (error.domain == NSPOSIXErrorDomain && (error.code == Int(EACCES) || error.code == Int(EPERM)))
-                || (error.underlyingErrors.contains {
-                    let ns = $0 as NSError
-                    return (ns.domain == NSPOSIXErrorDomain && (ns.code == Int(EACCES) || ns.code == Int(EPERM)))
-                        || (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteNoPermissionError)
-                })
-            if isPermError {
-                return .failure(.permissionDenied)
+        var hadPermissionError = false
+        var lastErrorMsg: String?
+
+        for url in urls {
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            do {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            } catch let error as NSError {
+                let isPermError =
+                    (error.domain == NSCocoaErrorDomain && (error.code == NSFileWriteNoPermissionError || error.code == NSFileReadNoPermissionError || error.code == 513 || error.code == 642))
+                    || (error.domain == NSPOSIXErrorDomain && (error.code == Int(EACCES) || error.code == Int(EPERM)))
+                    || (error.underlyingErrors.contains {
+                        let ns = $0 as NSError
+                        return (ns.domain == NSPOSIXErrorDomain && (ns.code == Int(EACCES) || ns.code == Int(EPERM)))
+                            || (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteNoPermissionError)
+                    })
+                if isPermError {
+                    hadPermissionError = true
+                } else {
+                    lastErrorMsg = error.localizedDescription
+                }
             }
-            return .failure(.failed(error.localizedDescription))
         }
+
+        if hadPermissionError {
+            return .failure(.permissionDenied)
+        }
+        if let lastErrorMsg {
+            return .failure(.failed(lastErrorMsg))
+        }
+        return .success(())
+    }
+
+    static func uninstallApp(_ app: AppItem) -> Result<Void, UninstallError> {
+        uninstallItems([URL(fileURLWithPath: app.bundlePath)], app: app)
     }
 }
