@@ -131,16 +131,17 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .frame(width: 260)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(width: 280)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.14))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.25), lineWidth: 0.8)
-                )
+            LiquidGlassSurface(
+                cornerRadius: 18,
+                style: .regular,
+                tintColor: NSColor.white.withAlphaComponent(0.08),
+                isInteractive: true
+            )
+            .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
         )
     }
 
@@ -287,8 +288,16 @@ struct LaunchpadView: View {
                     }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(
+            LiquidGlassSurface(
+                cornerRadius: 14,
+                style: .clear,
+                tintColor: NSColor.white.withAlphaComponent(0.06),
+                isInteractive: true
+            )
+        )
     }
 }
 
@@ -401,13 +410,13 @@ private struct FolderPreviewIcon: View {
         let spacing = size * 0.05
 
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                .fill(Color.white.opacity(0.22))
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                        .stroke(Color.white.opacity(0.28), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
+            LiquidGlassSurface(
+                cornerRadius: size * 0.22,
+                style: .clear,
+                tintColor: NSColor.white.withAlphaComponent(0.10),
+                isInteractive: true
+            )
+            .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
 
             LazyVGrid(
                 columns: Array(repeating: GridItem(.fixed(miniSize), spacing: spacing), count: 3),
@@ -578,17 +587,13 @@ private struct FolderModalView: View {
         .padding(.horizontal, 36)
         .frame(width: 600)
         .background(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color.white.opacity(0.18))
-                .background(
-                    VisualEffectView(material: .hudWindow, blendingMode: .withinWindow)
-                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .stroke(Color.white.opacity(0.28), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.45), radius: 32, y: 12)
+            LiquidGlassSurface(
+                cornerRadius: 32,
+                style: .regular,
+                tintColor: NSColor.white.withAlphaComponent(0.08),
+                isInteractive: false
+            )
+            .shadow(color: .black.opacity(0.42), radius: 36, y: 14)
         )
         .onAppear {
             editState.folderName = folder.name

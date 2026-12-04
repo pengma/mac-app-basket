@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 @main
 struct AppBasketApp: App {
@@ -51,6 +52,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TrackpadGestureManager.shared.stop()
         GlobalHotkeyManager.shared.unregister()
     }
+
+    // MARK: - Dock Right-Click Menu (All Apps & Folders)
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let entries = LayoutStore.shared.pages
+            .flatMap { $0 }
+            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+
+        let folderIcon = menuIcon(from: NSWorkspace.shared.icon(for: .folder))
+
+        for entry in entries {
+            switch entry {
+            case .app(let app):
+                menu.addItem(makeAppMenuItem(for: app))
+            case .folder(let folder):
+                let folderItem = NSMenuItem(title: folder.name, action: nil, keyEquivalent: "")
+                folderItem.image = folderIcon
+                let submenu = NSMenu(title: folder.name)
+                let sortedApps = folder.apps.sorted {
+                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
+                for app in sortedApps {
+                    submenu.addItem(makeAppMenuItem(for: app))
+                }
+                folderItem.submenu = submenu
+                menu.addItem(folderItem)
+            }
+        }
+
+        return menu
+    }
+
+    private func makeAppMenuItem(for app: AppItem) -> NSMenuItem {
+        let item = NSMenuItem(title: app.name, action: #selector(launchFromDockMenu(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = app.bundlePath
+        let rawIcon = IconCache.shared.icon(for: app.bundlePath)
+        item.image = menuIcon(from: rawIcon)
+        return item
+    }
+
+    private func menuIcon(from source: NSImage, size: CGFloat = 18) -> NSImage {
+        let resized = (source.copy() as? NSImage) ?? NSImage(size: NSSize(width: size, height: size))
+        resized.size = NSSize(width: size, height: size)
+        return resized
+    }
+
+    @objc private func launchFromDockMenu(_ sender: NSMenuItem) {
+        guard let bundlePath = sender.representedObject as? String else { return }
+        let url = URL(fileURLWithPath: bundlePath)
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+    }
+
+    // MARK: - Menu Bar
 
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
