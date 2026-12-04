@@ -26,11 +26,20 @@ private final class LaunchpadPanel: NSPanel {
     var onEscape: (() -> Void)?
     var onPageDelta: ((Int) -> Void)?
     var onHorizontalScroll: ((CGFloat) -> Void)?
+    var onOpenSettingsShortcut: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
     override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "," {
+            onOpenSettingsShortcut?()
+            return
+        }
+        if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers?.lowercased() == "q" {
+            NSApp.terminate(nil)
+            return
+        }
         if event.keyCode == 53 { // Escape
             onEscape?()
             return
@@ -47,7 +56,8 @@ private final class LaunchpadPanel: NSPanel {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 2 {
+        if LayoutStore.shared.config.browseStyle == .paged,
+           abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 2 {
             onHorizontalScroll?(event.scrollingDeltaX)
         } else {
             super.scrollWheel(with: event)
@@ -60,6 +70,11 @@ final class OverlayWindowController {
     static let shared = OverlayWindowController()
 
     let state = OverlayState()
+    var onOpenSettings: (() -> Void)?
+    var onOpenPermissionGuide: (() -> Void)?
+    var onRestartApp: (() -> Void)?
+    var onQuitApp: (() -> Void)?
+
     private var panel: LaunchpadPanel?
     private var scrollAccumulator: CGFloat = 0
     private var lastPageSwipeTime: TimeInterval = 0
@@ -88,7 +103,7 @@ final class OverlayWindowController {
         }
 
         state.resetTransientState()
-        let maxPage = max(0, LayoutStore.shared.pages.count - 1)
+        let maxPage = max(0, LayoutStore.shared.displayedPages().count - 1)
         if state.currentPage > maxPage {
             state.currentPage = maxPage
         }
@@ -142,6 +157,11 @@ final class OverlayWindowController {
         p.hasShadow = false
         p.acceptsMouseMovedEvents = true
 
+        p.onOpenSettingsShortcut = { [weak self] in
+            self?.hide()
+            self?.onOpenSettings?()
+        }
+
         p.onEscape = { [weak self] in
             guard let self else { return }
             if self.state.uninstallPermissionErrorApp != nil {
@@ -179,6 +199,20 @@ final class OverlayWindowController {
             onDismiss: { [weak self] in self?.hide() },
             onLaunchApp: { [weak self] app in
                 self?.launch(app: app)
+            },
+            onOpenSettings: { [weak self] in
+                self?.hide()
+                self?.onOpenSettings?()
+            },
+            onOpenPermissionGuide: { [weak self] in
+                self?.hide()
+                self?.onOpenPermissionGuide?()
+            },
+            onRestartApp: { [weak self] in
+                self?.onRestartApp?()
+            },
+            onQuitApp: { [weak self] in
+                self?.onQuitApp?()
             }
         )
 
@@ -191,12 +225,13 @@ final class OverlayWindowController {
     }
 
     func stepPage(delta: Int) {
-        guard state.openFolderID == nil,
+        guard LayoutStore.shared.config.browseStyle == .paged,
+              state.openFolderID == nil,
               state.searchText.isEmpty,
               state.renamingApp == nil,
               state.uninstallingApp == nil,
               state.uninstallPermissionErrorApp == nil else { return }
-        let total = LayoutStore.shared.pages.count
+        let total = LayoutStore.shared.displayedPages().count
         guard total > 1 else { return }
         let next = min(max(0, state.currentPage + delta), total - 1)
         if next != state.currentPage {
@@ -225,6 +260,7 @@ final class OverlayWindowController {
     }
 
     func launch(app: AppItem) {
+        LayoutStore.shared.recordLaunch(of: app)
         let url = URL(fileURLWithPath: app.bundlePath)
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true

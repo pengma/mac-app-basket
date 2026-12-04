@@ -16,7 +16,8 @@ final class LayoutStore: ObservableObject {
     }
 
     private var allScannedByPath: [String: AppItem] = [:]
-    private let appSupportDir: URL
+    private var addedDateCache: [String: TimeInterval] = [:]
+    let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
 
@@ -53,6 +54,101 @@ final class LayoutStore: ObservableObject {
         if pages.isEmpty { pages = [[]] }
         guard let data = try? JSONEncoder().encode(pages) else { return }
         try? data.write(to: layoutFileURL, options: .atomic)
+    }
+
+    // MARK: - Usage Tracking & Dynamic Sorting
+
+    func recordLaunch(of app: AppItem) {
+        let path = app.bundlePath
+        config.launchCounts[path] = (config.launchCounts[path] ?? 0) + 1
+        config.lastLaunchedAt[path] = Date().timeIntervalSince1970
+    }
+
+    private func addedTimestamp(for entry: GridEntry) -> TimeInterval {
+        switch entry {
+        case .app(let app):
+            return addedTimestamp(forPath: app.bundlePath)
+        case .folder(let folder):
+            return folder.apps.map { addedTimestamp(forPath: $0.bundlePath) }.max() ?? 0
+        }
+    }
+
+    private func addedTimestamp(forPath path: String) -> TimeInterval {
+        if let cached = addedDateCache[path] { return cached }
+        let url = URL(fileURLWithPath: path)
+        let values = try? url.resourceValues(forKeys: [.addedToDirectoryDateKey, .creationDateKey, .contentModificationDateKey])
+        let date = values?.addedToDirectoryDate ?? values?.creationDate ?? values?.contentModificationDate ?? .distantPast
+        let ts = date.timeIntervalSince1970
+        addedDateCache[path] = ts
+        return ts
+    }
+
+    private func lastUsedTimestamp(for entry: GridEntry) -> TimeInterval {
+        switch entry {
+        case .app(let app):
+            if let ts = config.lastLaunchedAt[app.bundlePath] { return ts }
+            let url = URL(fileURLWithPath: app.bundlePath)
+            let values = try? url.resourceValues(forKeys: [.contentAccessDateKey])
+            return values?.contentAccessDate?.timeIntervalSince1970 ?? 0
+        case .folder(let folder):
+            return folder.apps.map { config.lastLaunchedAt[$0.bundlePath] ?? 0 }.max() ?? 0
+        }
+    }
+
+    private func usageCount(for entry: GridEntry) -> Int {
+        switch entry {
+        case .app(let app):
+            return config.launchCounts[app.bundlePath] ?? 0
+        case .folder(let folder):
+            return folder.apps.reduce(0) { $0 + (config.launchCounts[$1.bundlePath] ?? 0) }
+        }
+    }
+
+    func displayedFlatEntries() -> [GridEntry] {
+        let flat = pages.flatMap { $0 }
+        switch config.sortOption {
+        case .custom:
+            return flat
+        case .nameAsc:
+            return flat.sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending }
+        case .nameDesc:
+            return flat.sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedDescending }
+        case .dateAddedDesc:
+            return flat.sorted { addedTimestamp(for: $0) > addedTimestamp(for: $1) }
+        case .dateAddedAsc:
+            return flat.sorted { addedTimestamp(for: $0) < addedTimestamp(for: $1) }
+        case .lastUsedDesc:
+            return flat.sorted { lastUsedTimestamp(for: $0) > lastUsedTimestamp(for: $1) }
+        case .lastUsedAsc:
+            return flat.sorted { lastUsedTimestamp(for: $0) < lastUsedTimestamp(for: $1) }
+        case .mostUsedDesc:
+            return flat.sorted {
+                let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
+                if c0 != c1 { return c0 > c1 }
+                return displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending
+            }
+        case .mostUsedAsc:
+            return flat.sorted {
+                let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
+                if c0 != c1 { return c0 < c1 }
+                return displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending
+            }
+        }
+    }
+
+    func displayedPages() -> [[GridEntry]] {
+        if config.sortOption == .custom {
+            return pages.isEmpty ? [[]] : pages
+        }
+        return chunk(displayedFlatEntries(), capacity: config.gridDensity.pageCapacity)
+    }
+
+    /// Compacts sparse pages into full pages while preserving order and folders.
+    func tidyLayout() {
+        let allEntries = displayedFlatEntries()
+        config.sortOption = .custom
+        pages = chunk(allEntries, capacity: config.gridDensity.pageCapacity)
+        saveLayout()
     }
 
     // MARK: - Display Names & Custom Renaming
@@ -110,6 +206,8 @@ final class LayoutStore: ObservableObject {
     func removeAppPermanently(bundlePath: String) {
         config.hiddenBundlePaths.remove(bundlePath)
         config.customNames.removeValue(forKey: bundlePath)
+        config.launchCounts.removeValue(forKey: bundlePath)
+        config.lastLaunchedAt.removeValue(forKey: bundlePath)
         allScannedByPath.removeValue(forKey: bundlePath)
         removeAppFromPages(bundlePath: bundlePath)
         saveLayout()
@@ -151,6 +249,7 @@ final class LayoutStore: ObservableObject {
     }
 
     func rescanApps(preserveLayout: Bool = true) {
+        addedDateCache.removeAll()
         let (mainApps, utilityApps) = AppScanner.scanAllApps()
         let allScanned = mainApps + utilityApps
         allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
@@ -224,6 +323,7 @@ final class LayoutStore: ObservableObject {
     }
 
     func resetToDefaultLayout() {
+        config.sortOption = .custom
         rescanApps(preserveLayout: false)
     }
 
@@ -292,6 +392,10 @@ final class LayoutStore: ObservableObject {
     }
 
     func moveEntry(id: String, toPage targetPage: Int, targetIndex: Int) {
+        if config.sortOption != .custom {
+            pages = displayedPages()
+            config.sortOption = .custom
+        }
         guard let source = findLocation(ofEntryID: id),
               targetPage >= 0 && targetPage < pages.count else { return }
 
@@ -314,8 +418,11 @@ final class LayoutStore: ObservableObject {
         saveLayout()
     }
 
-    /// Moves an entry (app or folder) to a specific page index (or creates a new page if targetPage >= pages.count).
     func moveEntry(id: String, toPage targetPage: Int) {
+        if config.sortOption != .custom {
+            pages = displayedPages()
+            config.sortOption = .custom
+        }
         guard let source = findLocation(ofEntryID: id), targetPage >= 0 else { return }
         if source.page == targetPage && targetPage < pages.count { return }
 
@@ -333,16 +440,12 @@ final class LayoutStore: ObservableObject {
         saveLayout()
     }
 
-    /// Moves an app (from top-level grid or another folder) into a target folder.
     func moveApp(_ app: AppItem, toFolder targetFolderID: UUID) {
-        // First ensure target folder exists and doesn't already contain app
         guard let targetFolder = folder(withID: targetFolderID),
               !targetFolder.apps.contains(where: { $0.bundlePath == app.bundlePath }) else { return }
 
-        // Remove app from wherever it currently lives
         removeAppFromPages(bundlePath: app.bundlePath)
 
-        // Append into target folder
         for pIdx in pages.indices {
             for eIdx in pages[pIdx].indices {
                 if case .folder(var f) = pages[pIdx][eIdx], f.id == targetFolderID {
@@ -363,6 +466,10 @@ final class LayoutStore: ObservableObject {
     }
 
     func combineAppsIntoFolder(sourceAppID: String, targetEntryID: String) {
+        if config.sortOption != .custom {
+            pages = displayedPages()
+            config.sortOption = .custom
+        }
         guard sourceAppID != targetEntryID,
               let srcLoc = findLocation(ofEntryID: sourceAppID),
               case .app(let srcApp) = pages[srcLoc.page][srcLoc.index],

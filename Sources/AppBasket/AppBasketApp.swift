@@ -27,6 +27,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupMenuBar()
 
+        // Wire Overlay callbacks
+        let overlay = OverlayWindowController.shared
+        overlay.onOpenSettings = { [weak self] in self?.openSettings() }
+        overlay.onOpenPermissionGuide = { [weak self] in self?.openPermissionGuide() }
+        overlay.onRestartApp = { [weak self] in self?.restartApp() }
+        overlay.onQuitApp = { [weak self] in self?.quitApp() }
+
         // Configure Trackpad 4/5-finger pinch gesture
         let gestureMgr = TrackpadGestureManager.shared
         gestureMgr.isEnabled = store.config.enableTrackpadPinch
@@ -42,6 +49,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             OverlayWindowController.shared.toggle()
         }
         hotkeyMgr.apply(option: store.config.shortcutOption)
+
+        // Configure Hot Corner
+        let cornerMgr = HotCornerManager.shared
+        cornerMgr.onTrigger = {
+            OverlayWindowController.shared.toggle()
+        }
+        cornerMgr.corner = store.config.hotCorner
 
         // Automatically guide user on first launch if Input Monitoring isn't granted
         PermissionManager.shared.refresh()
@@ -61,13 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         TrackpadGestureManager.shared.stop()
         GlobalHotkeyManager.shared.unregister()
+        HotCornerManager.shared.stop()
     }
 
     // MARK: - Dock Right-Click Menu (All Apps & Folders)
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        let menu = NSMenu()
         let store = LayoutStore.shared
+        guard store.config.dockMenuMode == .allApps else { return nil }
+
+        let menu = NSMenu()
         let entries = store.pages
             .flatMap { $0 }
             .sorted { store.displayName(for: $0).localizedStandardCompare(store.displayName(for: $1)) == .orderedAscending }
@@ -100,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let title = LayoutStore.shared.displayName(for: app)
         let item = NSMenuItem(title: title, action: #selector(launchFromDockMenu(_:)), keyEquivalent: "")
         item.target = self
-        item.representedObject = app.bundlePath
+        item.representedObject = app
         let rawIcon = IconCache.shared.icon(for: app.bundlePath)
         item.image = menuIcon(from: rawIcon)
         return item
@@ -113,8 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func launchFromDockMenu(_ sender: NSMenuItem) {
-        guard let bundlePath = sender.representedObject as? String else { return }
-        let url = URL(fileURLWithPath: bundlePath)
+        guard let app = sender.representedObject as? AppItem else { return }
+        LayoutStore.shared.recordLaunch(of: app)
+        let url = URL(fileURLWithPath: app.bundlePath)
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
@@ -123,18 +141,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Menu Bar
 
     private func setupMenuBar() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        updateMenuBarIcon()
+    }
+
+    func updateMenuBarIcon() {
+        let style = LayoutStore.shared.config.menuBarIconStyle
+        if style == .hidden {
+            if let item = statusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                statusItem = nil
+            }
+            return
+        }
+
+        if statusItem == nil {
+            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        }
+
+        guard let item = statusItem else { return }
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "App Basket")
+            button.image = NSImage(systemSymbolName: style.symbolName, accessibilityDescription: "App Basket")
             button.image?.isTemplate = true
         }
 
         let menu = NSMenu()
         menu.addItem(withTitle: L10n.openAppBasket, action: #selector(openLaunchpad), keyEquivalent: "")
-        menu.addItem(withTitle: L10n.settings, action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: L10n.settingsMenu, action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: L10n.permissionsGuide, action: #selector(openPermissionGuide), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.rescanApps, action: #selector(rescanApps), keyEquivalent: "r")
+        menu.addItem(withTitle: L10n.restart, action: #selector(restartApp), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.quitAppBasket, action: #selector(quitApp), keyEquivalent: "q")
 
@@ -142,7 +178,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menuItem.target = self
         }
         item.menu = menu
-        self.statusItem = item
     }
 
     @objc private func openLaunchpad() {
@@ -156,6 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     store: LayoutStore.shared,
                     onOpenPermissionGuide: { [weak self] in
                         self?.openPermissionGuide()
+                    },
+                    onUpdateMenuBarIcon: { [weak self] in
+                        self?.updateMenuBarIcon()
+                    },
+                    onRestartApp: { [weak self] in
+                        self?.restartApp()
                     }
                 )
             )
@@ -194,6 +235,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func rescanApps() {
         IconCache.shared.clear()
         LayoutStore.shared.rescanApps(preserveLayout: true)
+    }
+
+    @objc private func restartApp() {
+        let bundleURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     @objc private func quitApp() {

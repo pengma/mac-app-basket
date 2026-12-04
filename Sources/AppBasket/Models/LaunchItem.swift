@@ -63,9 +63,9 @@ enum ShortcutOption: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .optionSpace: return "Option (⌥) + Space"
+        case .optionSpace: return "⌥ Space"
         case .f4: return "F4"
-        case .commandShiftL: return "Command (⌘) + Shift + L"
+        case .commandShiftL: return "⌘ ⇧ L"
         case .none: return L10n.shortcutNone
         }
     }
@@ -105,6 +105,120 @@ enum GridDensity: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum SortOption: String, Codable, CaseIterable, Identifiable {
+    case custom
+    case nameAsc
+    case nameDesc
+    case dateAddedDesc
+    case dateAddedAsc
+    case lastUsedDesc
+    case lastUsedAsc
+    case mostUsedDesc
+    case mostUsedAsc
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .custom: return L10n.sortCustom
+        case .nameAsc: return L10n.sortNameAsc
+        case .nameDesc: return L10n.sortNameDesc
+        case .dateAddedDesc: return "\(L10n.sortDateAdded) · \(L10n.sortDateNewest)"
+        case .dateAddedAsc: return "\(L10n.sortDateAdded) · \(L10n.sortDateOldest)"
+        case .lastUsedDesc: return "\(L10n.sortLastUsed) · \(L10n.sortLastUsedRecent)"
+        case .lastUsedAsc: return "\(L10n.sortLastUsed) · \(L10n.sortLastUsedOldest)"
+        case .mostUsedDesc: return "\(L10n.sortMostUsed) · \(L10n.sortMostUsedHigh)"
+        case .mostUsedAsc: return "\(L10n.sortMostUsed) · \(L10n.sortMostUsedLow)"
+        }
+    }
+}
+
+enum DisplayMode: String, Codable, CaseIterable, Identifiable {
+    case fullscreen
+    case window
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .fullscreen: return L10n.displayFullscreen
+        case .window: return L10n.displayWindow
+        }
+    }
+}
+
+enum BrowseStyle: String, Codable, CaseIterable, Identifiable {
+    case paged
+    case scroll
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .paged: return L10n.browsePaged
+        case .scroll: return L10n.browseScroll
+        }
+    }
+}
+
+enum HotCornerOption: String, Codable, CaseIterable, Identifiable {
+    case off
+    case topLeft
+    case topRight
+    case bottomLeft
+    case bottomRight
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return L10n.cornerOff
+        case .topLeft: return L10n.cornerTopLeft
+        case .topRight: return L10n.cornerTopRight
+        case .bottomLeft: return L10n.cornerBottomLeft
+        case .bottomRight: return L10n.cornerBottomRight
+        }
+    }
+}
+
+enum MenuBarIconStyle: String, Codable, CaseIterable, Identifiable {
+    case grid
+    case basket
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .grid: return L10n.menuBarGrid
+        case .basket: return L10n.menuBarBasket
+        case .hidden: return L10n.menuBarHidden
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .grid: return "square.grid.3x3.fill"
+        case .basket: return "basket.fill"
+        case .hidden: return ""
+        }
+    }
+}
+
+enum DockMenuMode: String, Codable, CaseIterable, Identifiable {
+    case allApps
+    case systemDefault
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .allApps: return L10n.dockMenuAllApps
+        case .systemDefault: return L10n.dockMenuSystemDefault
+        }
+    }
+}
+
 struct PinchPadConfig: Codable, Equatable {
     var enableTrackpadPinch: Bool = true
     var pinchSensitivity: Double = 0.72
@@ -114,6 +228,16 @@ struct PinchPadConfig: Codable, Equatable {
     var hiddenBundlePaths: Set<String> = []
     var customNames: [String: String] = [:]
     var hasShownPermissionGuide: Bool = false
+
+    // LaunchOS-parity options (100% free)
+    var sortOption: SortOption = .custom
+    var displayMode: DisplayMode = .fullscreen
+    var browseStyle: BrowseStyle = .paged
+    var hotCorner: HotCornerOption = .off
+    var menuBarIconStyle: MenuBarIconStyle = .grid
+    var dockMenuMode: DockMenuMode = .allApps
+    var launchCounts: [String: Int] = [:]
+    var lastLaunchedAt: [String: TimeInterval] = [:]
 
     init() {}
 
@@ -127,5 +251,14 @@ struct PinchPadConfig: Codable, Equatable {
         hiddenBundlePaths = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenBundlePaths) ?? []
         customNames = try c.decodeIfPresent([String: String].self, forKey: .customNames) ?? [:]
         hasShownPermissionGuide = try c.decodeIfPresent(Bool.self, forKey: .hasShownPermissionGuide) ?? false
+
+        sortOption = try c.decodeIfPresent(SortOption.self, forKey: .sortOption) ?? .custom
+        displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .fullscreen
+        browseStyle = try c.decodeIfPresent(BrowseStyle.self, forKey: .browseStyle) ?? .paged
+        hotCorner = try c.decodeIfPresent(HotCornerOption.self, forKey: .hotCorner) ?? .off
+        menuBarIconStyle = try c.decodeIfPresent(MenuBarIconStyle.self, forKey: .menuBarIconStyle) ?? .grid
+        dockMenuMode = try c.decodeIfPresent(DockMenuMode.self, forKey: .dockMenuMode) ?? .allApps
+        launchCounts = try c.decodeIfPresent([String: Int].self, forKey: .launchCounts) ?? [:]
+        lastLaunchedAt = try c.decodeIfPresent([String: TimeInterval].self, forKey: .lastLaunchedAt) ?? [:]
     }
 }

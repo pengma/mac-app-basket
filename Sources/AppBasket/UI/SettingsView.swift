@@ -1,8 +1,39 @@
 import SwiftUI
 import ServiceManagement
 
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general
+    case appearance
+    case apps
+    case advanced
+    case about
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return L10n.tabGeneral
+        case .appearance: return L10n.tabAppearance
+        case .apps: return L10n.tabApps
+        case .advanced: return L10n.tabAdvanced
+        case .about: return L10n.tabAbout
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape"
+        case .appearance: return "sparkles"
+        case .apps: return "square.grid.2x2"
+        case .advanced: return "slider.horizontal.3"
+        case .about: return "info.circle"
+        }
+    }
+}
+
 @MainActor
 final class SettingsViewModel: ObservableObject {
+    @Published var selectedTab: SettingsTab = .general
     @Published var launchAtLogin: Bool = false
     @Published var statusMessage: String?
 }
@@ -12,10 +43,82 @@ struct SettingsView: View {
     @ObservedObject var permManager = PermissionManager.shared
     @ObservedObject private var vm = SettingsViewModel()
     let onOpenPermissionGuide: () -> Void
+    let onUpdateMenuBarIcon: () -> Void
+    let onRestartApp: () -> Void
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Top 5-Tab Bar (LaunchOS-style, 100% free)
+            HStack(spacing: 6) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Button {
+                        vm.selectedTab = tab
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 18, weight: .regular))
+                            Text(tab.title)
+                                .font(.system(size: 11.5, weight: vm.selectedTab == tab ? .semibold : .regular))
+                        }
+                        .foregroundColor(vm.selectedTab == tab ? .accentColor : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(vm.selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            // Tab Content
+            Group {
+                switch vm.selectedTab {
+                case .general:
+                    generalTab
+                case .appearance:
+                    appearanceTab
+                case .apps:
+                    appsTab
+                case .advanced:
+                    advancedTab
+                case .about:
+                    aboutTab
+                }
+            }
+        }
+        .frame(width: 500, height: 520)
+        .onAppear {
+            vm.launchAtLogin = SMAppService.mainApp.status == .enabled
+            permManager.refresh()
+        }
+    }
+
+    // MARK: - General Tab
+
+    private var generalTab: some View {
         Form {
-            Section(L10n.sectionGestureShortcut) {
+            Section(L10n.sectionStartup) {
+                Toggle(L10n.launchAtLogin, isOn: $vm.launchAtLogin)
+                    .onChange(of: vm.launchAtLogin) { _, enabled in
+                        updateLaunchAtLogin(enabled)
+                    }
+
+                Picker(L10n.globalShortcut, selection: $store.config.shortcutOption) {
+                    ForEach(ShortcutOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .onChange(of: store.config.shortcutOption) { _, newOption in
+                    GlobalHotkeyManager.shared.apply(option: newOption)
+                }
+
                 Toggle(L10n.enablePinchToggle, isOn: $store.config.enableTrackpadPinch)
                     .onChange(of: store.config.enableTrackpadPinch) { _, newValue in
                         TrackpadGestureManager.shared.isEnabled = newValue
@@ -30,48 +133,88 @@ struct SettingsView: View {
                             }
                         Text(sensitivityLabel)
                             .foregroundColor(.secondary)
-                            .frame(width: 48, alignment: .trailing)
+                            .frame(width: 44, alignment: .trailing)
                     }
-                    Text(L10n.pinchHint)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
 
-                Picker(L10n.globalShortcut, selection: $store.config.shortcutOption) {
-                    ForEach(ShortcutOption.allCases) { option in
+                Picker(L10n.hotCorner, selection: $store.config.hotCorner) {
+                    ForEach(HotCornerOption.allCases) { option in
                         Text(option.title).tag(option)
                     }
                 }
-                .onChange(of: store.config.shortcutOption) { _, newOption in
-                    GlobalHotkeyManager.shared.apply(option: newOption)
+                .onChange(of: store.config.hotCorner) { _, newCorner in
+                    HotCornerManager.shared.corner = newCorner
                 }
             }
 
-            Section(L10n.sectionPermissions) {
-                HStack {
-                    Text(L10n.permInputMonitoring)
-                    Spacer()
-                    Text(permManager.hasInputMonitoring ? L10n.granted : L10n.notGranted)
-                        .foregroundColor(permManager.hasInputMonitoring ? .green : .orange)
-                }
-                Button(L10n.openPermissionGuideBtn) {
-                    onOpenPermissionGuide()
-                }
-            }
-
-            Section(L10n.sectionGridAppearance) {
-                Picker(L10n.gridDensity, selection: $store.config.gridDensity) {
-                    ForEach(GridDensity.allCases) { density in
-                        Text(density.title).tag(density)
+            Section(L10n.sectionAppearance) {
+                Picker(L10n.menuBarIcon, selection: $store.config.menuBarIconStyle) {
+                    ForEach(MenuBarIconStyle.allCases) { style in
+                        Text(style.title).tag(style)
                     }
+                }
+                .onChange(of: store.config.menuBarIconStyle) { _, _ in
+                    onUpdateMenuBarIcon()
                 }
 
                 Toggle(L10n.showDockIcon, isOn: $store.config.showDockIcon)
                     .onChange(of: store.config.showDockIcon) { _, show in
                         NSApp.setActivationPolicy(show ? .regular : .accessory)
                     }
+
+                Picker(L10n.dockMenu, selection: $store.config.dockMenuMode) {
+                    ForEach(DockMenuMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
             }
 
+            if let statusMessage = vm.statusMessage {
+                Text(statusMessage)
+                    .font(.caption)
+                    .foregroundColor(.green)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Appearance Tab
+
+    private var appearanceTab: some View {
+        Form {
+            Section(L10n.sectionGridAppearance) {
+                Picker(L10n.displayMode, selection: $store.config.displayMode) {
+                    ForEach(DisplayMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+
+                Picker(L10n.browseStyle, selection: $store.config.browseStyle) {
+                    ForEach(BrowseStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+
+                Picker(L10n.gridDensity, selection: $store.config.gridDensity) {
+                    ForEach(GridDensity.allCases) { density in
+                        Text(density.title).tag(density)
+                    }
+                }
+
+                Picker(L10n.sortBy, selection: $store.config.sortOption) {
+                    ForEach(SortOption.allCases) { opt in
+                        Text(opt.shortTitle).tag(opt)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Apps Tab
+
+    private var appsTab: some View {
+        Form {
             Section(L10n.sectionHiddenApps) {
                 let hidden = store.hiddenApps()
                 if hidden.isEmpty {
@@ -99,16 +242,16 @@ struct SettingsView: View {
             }
 
             Section(L10n.sectionSystem) {
-                Toggle(L10n.launchAtLogin, isOn: $vm.launchAtLogin)
-                    .onChange(of: vm.launchAtLogin) { _, enabled in
-                        updateLaunchAtLogin(enabled)
-                    }
-
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Button(L10n.rescanApps) {
                         IconCache.shared.clear()
                         store.rescanApps(preserveLayout: true)
                         showTransientStatus(L10n.statusUpdatedApps)
+                    }
+
+                    Button(L10n.tidyLayout) {
+                        store.tidyLayout()
+                        showTransientStatus(L10n.statusTidiedLayout)
                     }
 
                     Button(L10n.resetDefaultLayout, role: .destructive) {
@@ -126,12 +269,71 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 490, height: 540)
-        .onAppear {
-            vm.launchAtLogin = SMAppService.mainApp.status == .enabled
-            permManager.refresh()
-        }
     }
+
+    // MARK: - Advanced Tab
+
+    private var advancedTab: some View {
+        Form {
+            Section(L10n.sectionPermissions) {
+                HStack {
+                    Text(L10n.permInputMonitoring)
+                    Spacer()
+                    Text(permManager.hasInputMonitoring ? L10n.granted : L10n.notGranted)
+                        .foregroundColor(permManager.hasInputMonitoring ? .green : .orange)
+                }
+                HStack {
+                    Text(L10n.permAccessibility)
+                    Spacer()
+                    Text(permManager.hasAccessibility ? L10n.granted : L10n.notGranted)
+                        .foregroundColor(permManager.hasAccessibility ? .green : .secondary)
+                }
+                Button(L10n.openPermissionGuideBtn) {
+                    onOpenPermissionGuide()
+                }
+            }
+
+            Section {
+                Button(L10n.openDataFolder) {
+                    NSWorkspace.shared.open(store.appSupportDir)
+                }
+                Button(L10n.restart) {
+                    onRestartApp()
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - About Tab
+
+    private var aboutTab: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 88, height: 88)
+                .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+
+            Text("App Basket")
+                .font(.system(size: 22, weight: .bold))
+
+            Text("Version 1.0.0")
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+
+            Text(L10n.aboutSubtitle)
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 44)
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Helpers
 
     private var sensitivityLabel: String {
         if store.config.pinchSensitivity >= 0.85 { return L10n.sensHigh }

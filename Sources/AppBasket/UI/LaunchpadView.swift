@@ -24,17 +24,23 @@ struct LaunchpadView: View {
     @ObservedObject var state: OverlayState
     let onDismiss: () -> Void
     let onLaunchApp: (AppItem) -> Void
+    let onOpenSettings: () -> Void
+    let onOpenPermissionGuide: () -> Void
+    let onRestartApp: () -> Void
+    let onQuitApp: () -> Void
 
     @ObservedObject private var dragState = LaunchpadDragState()
     @ObservedObject private var renameState = RenameDialogState()
     @FocusState private var isSearchFocused: Bool
 
     private var iconSize: CGFloat {
+        let base: CGFloat
         switch store.config.gridDensity {
-        case .spacious: return 96
-        case .classic: return 86
-        case .compact: return 76
+        case .spacious: base = 96
+        case .classic: base = 86
+        case .compact: base = 76
         }
+        return store.config.displayMode == .window ? base * 0.86 : base
     }
 
     private var hasActiveModal: Bool {
@@ -46,83 +52,39 @@ struct LaunchpadView: View {
 
     var body: some View {
         ZStack {
-            // Fullscreen blurred backdrop
-            VisualEffectView(material: .fullScreenUI, blendingMode: .behindWindow)
-                .ignoresSafeArea()
-            Color.black.opacity(0.26)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    if state.uninstallPermissionErrorApp != nil {
-                        state.uninstallPermissionErrorApp = nil
-                    } else if state.uninstallingApp != nil {
-                        state.uninstallingApp = nil
-                    } else if state.renamingApp != nil {
-                        state.renamingApp = nil
-                    } else if state.openFolderID != nil {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                            state.openFolderID = nil
-                        }
-                    } else if state.isJiggleMode {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            state.isJiggleMode = false
-                        }
-                    } else {
-                        onDismiss()
-                    }
-                }
+            // Backdrop
+            if store.config.displayMode == .fullscreen {
+                VisualEffectView(material: .fullScreenUI, blendingMode: .behindWindow)
+                    .ignoresSafeArea()
+                Color.black.opacity(0.26)
+                    .ignoresSafeArea()
+                    .onTapGesture { handleBackdropTap() }
+            } else {
+                Color.black.opacity(0.14)
+                    .ignoresSafeArea()
+                    .onTapGesture { handleBackdropTap() }
+            }
 
-            VStack(spacing: 0) {
-                // Top Bar: Search + optional Jiggle Done button
-                ZStack {
-                    searchBar
-                    if state.isJiggleMode {
-                        HStack {
-                            Spacer()
-                            Button {
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    state.isJiggleMode = false
-                                }
-                            } label: {
-                                Text(L10n.done)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        LiquidGlassSurface(
-                                            cornerRadius: 16,
-                                            style: .regular,
-                                            tintColor: NSColor.systemBlue.withAlphaComponent(0.35),
-                                            isInteractive: true
-                                        )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.trailing, 56)
-                        }
-                    }
-                }
-                .padding(.top, 38)
-                .padding(.bottom, 24)
-
-                // Main Content Area
-                if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    searchResultsGrid
+            // Main Surface (Fullscreen vs Floating Liquid Glass Window)
+            Group {
+                if store.config.displayMode == .fullscreen {
+                    mainContent
                 } else {
-                    pagedGrid
-                }
-
-                Spacer(minLength: 12)
-
-                // Page Indicator Dots
-                if state.searchText.isEmpty && store.pages.count > 1 {
-                    pageIndicator
-                        .padding(.bottom, 28)
-                } else {
-                    Spacer().frame(height: 28)
+                    mainContent
+                        .frame(width: 1060, height: 680)
+                        .background(
+                            LiquidGlassSurface(
+                                cornerRadius: 30,
+                                style: .regular,
+                                tintColor: NSColor.black.withAlphaComponent(0.24),
+                                isInteractive: false
+                            )
+                            .shadow(color: .black.opacity(0.42), radius: 40, y: 18)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
                 }
             }
-            .scaleEffect(state.isAppearing ? 1.0 : 1.06)
+            .scaleEffect(state.isAppearing ? 1.0 : 1.04)
             .opacity(state.isAppearing ? 1.0 : 0.0)
             .blur(radius: hasActiveModal ? 12 : 0)
             .allowsHitTesting(!hasActiveModal)
@@ -181,7 +143,86 @@ struct LaunchpadView: View {
         }
     }
 
-    // MARK: - Search Bar
+    private func handleBackdropTap() {
+        if state.uninstallPermissionErrorApp != nil {
+            state.uninstallPermissionErrorApp = nil
+        } else if state.uninstallingApp != nil {
+            state.uninstallingApp = nil
+        } else if state.renamingApp != nil {
+            state.renamingApp = nil
+        } else if state.openFolderID != nil {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                state.openFolderID = nil
+            }
+        } else if state.isJiggleMode {
+            withAnimation(.easeOut(duration: 0.18)) {
+                state.isJiggleMode = false
+            }
+        } else {
+            onDismiss()
+        }
+    }
+
+    private var mainContent: some View {
+        let isWindow = (store.config.displayMode == .window)
+        let displayedPages = store.displayedPages()
+
+        return VStack(spacing: 0) {
+            // Top Bar: Search Pill with ... Menu + optional Jiggle Done button
+            ZStack {
+                searchBar
+                if state.isJiggleMode {
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                state.isJiggleMode = false
+                            }
+                        } label: {
+                            Text(L10n.done)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 8)
+                                .background(
+                                    LiquidGlassSurface(
+                                        cornerRadius: 16,
+                                        style: .regular,
+                                        tintColor: NSColor.systemBlue.withAlphaComponent(0.35),
+                                        isInteractive: true
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, isWindow ? 28 : 56)
+                    }
+                }
+            }
+            .padding(.top, isWindow ? 24 : 38)
+            .padding(.bottom, isWindow ? 16 : 24)
+
+            // Main Content Area
+            if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchResultsGrid
+            } else if store.config.browseStyle == .scroll {
+                scrollableGrid
+            } else {
+                pagedGrid(displayedPages: displayedPages)
+            }
+
+            Spacer(minLength: 8)
+
+            // Page Indicator Dots (only in Paged mode without active search)
+            if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
+                pageIndicator(pageCount: displayedPages.count)
+                    .padding(.bottom, isWindow ? 18 : 28)
+            } else {
+                Spacer().frame(height: isWindow ? 14 : 24)
+            }
+        }
+    }
+
+    // MARK: - Search Bar + Right "..." Settings Menu
 
     private var searchBar: some View {
         HStack(spacing: 8) {
@@ -211,13 +252,122 @@ struct LaunchpadView: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            // Three-dot (...) menu matching LaunchOS (100% free, no PRO badges)
+            Menu {
+                Button {
+                    onOpenSettings()
+                } label: {
+                    Label(L10n.settings, systemImage: "gearshape")
+                }
+
+                Divider()
+
+                // Sort By Submenu
+                Menu("\(L10n.sortBy) (\(store.config.sortOption.shortTitle))") {
+                    sortMenuButton(.custom, title: L10n.sortCustom)
+
+                    Menu(L10n.sortName) {
+                        sortMenuButton(.nameAsc, title: L10n.sortNameAsc)
+                        sortMenuButton(.nameDesc, title: L10n.sortNameDesc)
+                    }
+
+                    Menu(L10n.sortDateAdded) {
+                        sortMenuButton(.dateAddedDesc, title: L10n.sortDateNewest)
+                        sortMenuButton(.dateAddedAsc, title: L10n.sortDateOldest)
+                    }
+
+                    Menu(L10n.sortLastUsed) {
+                        sortMenuButton(.lastUsedDesc, title: L10n.sortLastUsedRecent)
+                        sortMenuButton(.lastUsedAsc, title: L10n.sortLastUsedOldest)
+                    }
+
+                    Menu(L10n.sortMostUsed) {
+                        sortMenuButton(.mostUsedDesc, title: L10n.sortMostUsedHigh)
+                        sortMenuButton(.mostUsedAsc, title: L10n.sortMostUsedLow)
+                    }
+                }
+
+                Divider()
+
+                // Display Mode Submenu
+                Menu(L10n.displayMode) {
+                    ForEach(DisplayMode.allCases) { mode in
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                store.config.displayMode = mode
+                            }
+                        } label: {
+                            if store.config.displayMode == mode {
+                                Label(mode.title, systemImage: "checkmark")
+                            } else {
+                                Text(mode.title)
+                            }
+                        }
+                    }
+                }
+
+                // Browse Style Submenu
+                Menu(L10n.browseStyle) {
+                    ForEach(BrowseStyle.allCases) { style in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.config.browseStyle = style
+                            }
+                        } label: {
+                            if store.config.browseStyle == style {
+                                Label(style.title, systemImage: "checkmark")
+                            } else {
+                                Text(style.title)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button(L10n.tidyLayout) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                        store.tidyLayout()
+                        state.currentPage = 0
+                    }
+                }
+
+                Divider()
+
+                Button(L10n.permissionsGuide) {
+                    onOpenPermissionGuide()
+                }
+
+                Button(L10n.rescanApps) {
+                    IconCache.shared.clear()
+                    store.rescanApps(preserveLayout: true)
+                }
+
+                Divider()
+
+                Button(L10n.restart) {
+                    onRestartApp()
+                }
+
+                Button(L10n.quit) {
+                    onQuitApp()
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundColor(.white.opacity(0.78))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .frame(width: 280)
+        .frame(width: 316)
         .background(
             LiquidGlassSurface(
-                cornerRadius: 18,
+                cornerRadius: 20,
                 style: .regular,
                 tintColor: NSColor.white.withAlphaComponent(0.08),
                 isInteractive: true
@@ -226,90 +376,135 @@ struct LaunchpadView: View {
         )
     }
 
+    private func sortMenuButton(_ option: SortOption, title: String) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                store.config.sortOption = option
+                state.currentPage = 0
+            }
+        } label: {
+            if store.config.sortOption == option {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
     // MARK: - Paged Grid
 
-    private var pagedGrid: some View {
-        let safePage = min(max(0, state.currentPage), max(0, store.pages.count - 1))
-        let entries = store.pages.indices.contains(safePage) ? store.pages[safePage] : []
+    private func pagedGrid(displayedPages: [[GridEntry]]) -> some View {
+        let safePage = min(max(0, state.currentPage), max(0, displayedPages.count - 1))
+        let entries = displayedPages.indices.contains(safePage) ? displayedPages[safePage] : []
         let colCount = store.config.gridDensity.columns
-        let columns = Array(repeating: GridItem(.flexible(minimum: 100, maximum: 170), spacing: 16), count: colCount)
+        let isWindow = (store.config.displayMode == .window)
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: isWindow ? 84 : 100, maximum: isWindow ? 140 : 170), spacing: isWindow ? 10 : 16),
+            count: colCount
+        )
 
         return HStack(spacing: 0) {
-            pageEdgeButton(direction: -1, enabled: safePage > 0)
+            pageEdgeButton(direction: -1, enabled: safePage > 0, pageCount: displayedPages.count)
 
-            LazyVGrid(columns: columns, spacing: 26) {
+            LazyVGrid(columns: columns, spacing: isWindow ? 18 : 26) {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    GridEntryTile(
-                        entry: entry,
-                        store: store,
-                        currentPage: safePage,
-                        iconSize: iconSize,
-                        isJiggleMode: state.isJiggleMode,
-                        jigglePhase: index % 2 == 0 ? 1.0 : -1.0,
-                        dropIntent: dragState.dropTargets[entry.id] ?? .none,
-                        onTap: {
-                            if state.isJiggleMode {
-                                return
-                            }
-                            switch entry {
-                            case .app(let app):
-                                onLaunchApp(app)
-                            case .folder(let folder):
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    state.openFolderID = folder.id
-                                }
-                            }
-                        },
-                        onLongPress: {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                state.isJiggleMode = true
-                            }
-                        },
-                        onDismissOverlay: onDismiss,
-                        onRequestRename: { app in
-                            renameState.text = store.displayName(for: app)
-                            state.renamingApp = app
-                        },
-                        onRequestUninstall: { app in
-                            state.uninstallingApp = app
-                        }
-                    )
-                    .onDrag {
-                        self.dragState.draggedEntryID = entry.id
-                        return NSItemProvider(object: entry.id as NSString)
-                    }
-                    .onDrop(
-                        of: [.text],
-                        delegate: GridEntryDropDelegate(
-                            targetEntry: entry,
-                            targetPage: safePage,
-                            targetIndex: index,
-                            dragState: dragState,
-                            store: store
-                        )
-                    )
+                    makeTile(entry: entry, page: safePage, index: index)
                 }
             }
-            .padding(.horizontal, 44)
-            .frame(maxWidth: 1280)
-            .id(safePage)
+            .padding(.horizontal, isWindow ? 16 : 44)
+            .frame(maxWidth: isWindow ? 960 : 1280)
+            .id("\(safePage)-\(store.config.sortOption.rawValue)")
             .transition(.opacity)
 
-            pageEdgeButton(direction: 1, enabled: safePage < store.pages.count - 1)
+            pageEdgeButton(direction: 1, enabled: safePage < displayedPages.count - 1, pageCount: displayedPages.count)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func pageEdgeButton(direction: Int, enabled: Bool) -> some View {
+    // MARK: - Scrollable Grid (Browse Style: Scroll)
+
+    private var scrollableGrid: some View {
+        let entries = store.displayedFlatEntries()
+        let colCount = store.config.gridDensity.columns
+        let isWindow = (store.config.displayMode == .window)
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: isWindow ? 84 : 100, maximum: isWindow ? 140 : 170), spacing: isWindow ? 10 : 16),
+            count: colCount
+        )
+
+        return ScrollView {
+            LazyVGrid(columns: columns, spacing: isWindow ? 18 : 26) {
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    makeTile(entry: entry, page: nil, index: index)
+                }
+            }
+            .padding(.horizontal, isWindow ? 36 : 72)
+            .padding(.vertical, 12)
+            .frame(maxWidth: isWindow ? 980 : 1280)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func makeTile(entry: GridEntry, page: Int?, index: Int) -> some View {
+        GridEntryTile(
+            entry: entry,
+            store: store,
+            currentPage: page,
+            iconSize: iconSize,
+            isJiggleMode: state.isJiggleMode,
+            jigglePhase: index % 2 == 0 ? 1.0 : -1.0,
+            dropIntent: dragState.dropTargets[entry.id] ?? .none,
+            onTap: {
+                if state.isJiggleMode { return }
+                switch entry {
+                case .app(let app):
+                    onLaunchApp(app)
+                case .folder(let folder):
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        state.openFolderID = folder.id
+                    }
+                }
+            },
+            onLongPress: {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    state.isJiggleMode = true
+                }
+            },
+            onDismissOverlay: onDismiss,
+            onRequestRename: { app in
+                renameState.text = store.displayName(for: app)
+                state.renamingApp = app
+            },
+            onRequestUninstall: { app in
+                state.uninstallingApp = app
+            }
+        )
+        .onDrag {
+            self.dragState.draggedEntryID = entry.id
+            return NSItemProvider(object: entry.id as NSString)
+        }
+        .onDrop(
+            of: [.text],
+            delegate: GridEntryDropDelegate(
+                targetEntry: entry,
+                targetPage: page ?? 0,
+                targetIndex: index,
+                dragState: dragState,
+                store: store
+            )
+        )
+    }
+
+    private func pageEdgeButton(direction: Int, enabled: Bool, pageCount: Int) -> some View {
         Button {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                state.currentPage = min(max(0, state.currentPage + direction), max(0, store.pages.count - 1))
+                state.currentPage = min(max(0, state.currentPage + direction), max(0, pageCount - 1))
             }
         } label: {
             Image(systemName: direction < 0 ? "chevron.compact.left" : "chevron.compact.right")
                 .font(.system(size: 32, weight: .light))
                 .foregroundColor(.white.opacity(enabled ? 0.35 : 0.0))
-                .frame(width: 44, height: 220)
+                .frame(width: 40, height: 220)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -320,7 +515,11 @@ struct LaunchpadView: View {
 
     private var searchResultsGrid: some View {
         let matches = store.searchApps(query: state.searchText)
-        let columns = Array(repeating: GridItem(.flexible(minimum: 100, maximum: 170), spacing: 16), count: store.config.gridDensity.columns)
+        let isWindow = (store.config.displayMode == .window)
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: isWindow ? 84 : 100, maximum: isWindow ? 140 : 170), spacing: isWindow ? 10 : 16),
+            count: store.config.gridDensity.columns
+        )
 
         return Group {
             if matches.isEmpty {
@@ -336,7 +535,7 @@ struct LaunchpadView: View {
                 }
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 26) {
+                    LazyVGrid(columns: columns, spacing: isWindow ? 18 : 26) {
                         ForEach(Array(matches.enumerated()), id: \.element.id) { idx, app in
                             GridEntryTile(
                                 entry: .app(app),
@@ -367,9 +566,9 @@ struct LaunchpadView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 72)
+                    .padding(.horizontal, isWindow ? 36 : 72)
                     .padding(.vertical, 12)
-                    .frame(maxWidth: 1280)
+                    .frame(maxWidth: isWindow ? 980 : 1280)
                 }
             }
         }
@@ -378,9 +577,9 @@ struct LaunchpadView: View {
 
     // MARK: - Page Indicator
 
-    private var pageIndicator: some View {
+    private func pageIndicator(pageCount: Int) -> some View {
         HStack(spacing: 10) {
-            ForEach(0..<store.pages.count, id: \.self) { idx in
+            ForEach(0..<pageCount, id: \.self) { idx in
                 Circle()
                     .fill(idx == state.currentPage ? Color.white : Color.white.opacity(0.35))
                     .frame(width: 8, height: 8)
@@ -602,8 +801,6 @@ struct LaunchpadView: View {
         switch AppActionService.uninstallApp(app) {
         case .success:
             store.removeAppPermanently(bundlePath: app.bundlePath)
-        case .failure(.permissionDenied):
-            state.uninstallPermissionErrorApp = app
         case .failure:
             state.uninstallPermissionErrorApp = app
         }
@@ -667,7 +864,6 @@ private struct GridEntryTile: View {
                     .animation(.easeOut(duration: 0.14), value: visual.isHovering)
                     .animation(.easeOut(duration: 0.14), value: dropIntent)
 
-                    // Top-right X badge in Jiggle Mode for user-installed apps
                     if isJiggleMode && canUninstall, case .app(let app) = entry {
                         Button {
                             onRequestUninstall(app)
@@ -719,7 +915,6 @@ private struct GridEntryTile: View {
                 updateJiggleAnimation(isJiggleMode)
             }
 
-            // Reorder insertion bar
             if dropIntent == .insertBefore {
                 HStack {
                     Capsule()
@@ -768,7 +963,6 @@ private struct GridEntryTile: View {
             Divider()
 
             Menu(L10n.moveTo) {
-                // Pages
                 ForEach(0..<store.pages.count, id: \.self) { pageIdx in
                     let isCurrent = (currentPage == pageIdx)
                     Button {
@@ -964,7 +1158,6 @@ private struct FolderModalView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            // Folder Title
             if editState.isEditingTitle {
                 TextField(L10n.folderNamePlaceholder, text: $editState.folderName, onCommit: {
                     store.renameFolder(folderID: folder.id, newName: editState.folderName)
@@ -988,7 +1181,6 @@ private struct FolderModalView: View {
                     }
             }
 
-            // Apps Grid inside Folder
             ScrollView {
                 let columns = Array(repeating: GridItem(.fixed(118), spacing: 18), count: 4)
                 LazyVGrid(columns: columns, spacing: 22) {

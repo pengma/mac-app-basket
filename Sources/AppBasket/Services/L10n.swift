@@ -12,15 +12,18 @@ enum L10n {
 
     // Menu Bar & App
     static var openAppBasket: String { t("打开 App Basket", "Open App Basket") }
-    static var settings: String { t("设置...", "Settings...") }
+    static var settings: String { t("设置", "Settings") }
+    static var settingsMenu: String { t("设置...", "Settings...") }
     static var permissionsGuide: String { t("权限与手势引导...", "Permissions & Setup...") }
     static var rescanApps: String { t("重新扫描应用", "Rescan Applications") }
+    static var restart: String { t("重启", "Restart") }
+    static var quit: String { t("退出", "Quit") }
     static var quitAppBasket: String { t("退出 App Basket", "Quit App Basket") }
     static var settingsTitle: String { t("App Basket 设置", "App Basket Settings") }
     static var permissionsTitle: String { t("App Basket 权限引导", "App Basket Setup & Permissions") }
 
-    // Search & Grid
-    static var searchPlaceholder: String { t("搜索", "Search") }
+    // Search & Top ... Menu
+    static var searchPlaceholder: String { t("搜索应用", "Search Apps") }
     static var noMatchingApps: String { t("未找到匹配的应用", "No matching applications") }
     static var done: String { t("完成", "Done") }
     static var cancel: String { t("取消", "Cancel") }
@@ -30,7 +33,32 @@ enum L10n {
     static var newFolder: String { t("新建文件夹", "New Folder") }
     static var folderNamePlaceholder: String { t("文件夹名称", "Folder Name") }
 
-    // Context Menu (matching screenshot, without PRO badges)
+    static var sortBy: String { t("排序方式", "Sort By") }
+    static var sortCustom: String { t("自定义", "Custom") }
+    static var sortName: String { t("名称", "Name") }
+    static var sortNameAsc: String { t("名称 (A → Z)", "Name (A → Z)") }
+    static var sortNameDesc: String { t("名称 (Z → A)", "Name (Z → A)") }
+    static var sortDateAdded: String { t("添加日期", "Date Added") }
+    static var sortDateNewest: String { t("从新到旧", "Newest First") }
+    static var sortDateOldest: String { t("从旧到新", "Oldest First") }
+    static var sortLastUsed: String { t("上次使用", "Last Used") }
+    static var sortLastUsedRecent: String { t("最近优先", "Most Recent") }
+    static var sortLastUsedOldest: String { t("最早优先", "Least Recent") }
+    static var sortMostUsed: String { t("使用频次", "Usage Frequency") }
+    static var sortMostUsedHigh: String { t("高到低", "Most Frequent") }
+    static var sortMostUsedLow: String { t("低到高", "Least Frequent") }
+
+    static var displayMode: String { t("显示模式", "Display Mode") }
+    static var displayFullscreen: String { t("全屏", "Fullscreen") }
+    static var displayWindow: String { t("窗口", "Window") }
+
+    static var browseStyle: String { t("浏览样式", "Browse Style") }
+    static var browsePaged: String { t("分页", "Paged") }
+    static var browseScroll: String { t("滚动", "Scroll") }
+
+    static var tidyLayout: String { t("整理布局", "Tidy Layout") }
+
+    // Context Menu
     static var open: String { t("打开", "Open") }
     static var showInFinder: String { t("在访达中显示", "Show in Finder") }
     static var addToDock: String { t("添加到程序坞", "Add to Dock") }
@@ -67,9 +95,19 @@ enum L10n {
     static var openAppManagementSettings: String { t("打开 App 管理权限", "Open App Management") }
     static var openFullDiskAccess: String { t("打开完全磁盘访问权限", "Open Full Disk Access") }
 
+    // Settings Tabs
+    static var tabGeneral: String { t("通用", "General") }
+    static var tabAppearance: String { t("界面", "Appearance") }
+    static var tabApps: String { t("Apps", "Apps") }
+    static var tabAdvanced: String { t("高级", "Advanced") }
+    static var tabAbout: String { t("关于", "About") }
+
     // Settings
+    static var sectionStartup: String { t("启动", "Startup") }
+    static var sectionAppearance: String { t("外观", "Appearance") }
     static var sectionGestureShortcut: String { t("触控板手势与快捷键", "Trackpad Gesture & Shortcut") }
     static var enablePinchToggle: String { t("启用四指/五指捏合呼出", "Enable 4/5-Finger Pinch Gesture") }
+    static var trackpadGesture: String { t("触控板", "Trackpad") }
     static var pinchSensitivity: String { t("捏合灵敏度", "Pinch Sensitivity") }
     static var sensHigh: String { t("高", "High") }
     static var sensMedium: String { t("适中", "Medium") }
@@ -78,10 +116,26 @@ enum L10n {
         t("用拇指与其余三指（或四指）在触控板上向内捏合即可呼出或关闭 App Basket。",
           "Pinch inward with your thumb and three or four fingers on the trackpad to toggle App Basket.")
     }
-    static var globalShortcut: String { t("全局快捷键", "Global Shortcut") }
-    static var shortcutNone: String { t("关闭快捷键", "Disabled") }
+    static var globalShortcut: String { t("快捷键", "Shortcut") }
+    static var shortcutNone: String { t("关闭", "Off") }
 
-    static var sectionGridAppearance: String { t("网格与外观", "Grid & Appearance") }
+    static var hotCorner: String { t("触发角", "Hot Corner") }
+    static var cornerOff: String { t("关", "Off") }
+    static var cornerTopLeft: String { t("左上角", "Top Left") }
+    static var cornerTopRight: String { t("右上角", "Top Right") }
+    static var cornerBottomLeft: String { t("左下角", "Bottom Left") }
+    static var cornerBottomRight: String { t("右下角", "Bottom Right") }
+
+    static var menuBarIcon: String { t("菜单栏图标", "Menu Bar Icon") }
+    static var menuBarGrid: String { t("网格图标", "Grid Icon") }
+    static var menuBarBasket: String { t("篮子图标", "Basket Icon") }
+    static var menuBarHidden: String { t("隐藏", "Hidden") }
+
+    static var dockMenu: String { t("程序坞菜单", "Dock Menu") }
+    static var dockMenuAllApps: String { t("所有 App", "All Apps") }
+    static var dockMenuSystemDefault: String { t("仅系统默认", "System Default") }
+
+    static var sectionGridAppearance: String { t("网格与显示", "Grid & Display") }
     static var gridDensity: String { t("网格密度", "Grid Density") }
     static var densitySpacious: String { t("宽松 (6 × 4)", "Spacious (6 × 4)") }
     static var densityClassic: String { t("经典 (7 × 5)", "Classic (7 × 5)") }
@@ -98,12 +152,19 @@ enum L10n {
     static var unhide: String { t("取消隐藏", "Unhide") }
     static var unhideAll: String { t("全部取消隐藏", "Unhide All") }
 
-    static var sectionSystem: String { t("系统与应用管理", "System & Layout") }
-    static var launchAtLogin: String { t("开机自动启动", "Launch at Login") }
+    static var sectionSystem: String { t("应用与布局管理", "Apps & Layout") }
+    static var launchAtLogin: String { t("开机自启动", "Launch at Login") }
     static var resetDefaultLayout: String { t("恢复默认布局", "Reset Default Layout") }
     static var statusUpdatedApps: String { t("已更新应用列表", "Application list updated") }
+    static var statusTidiedLayout: String { t("已整理布局", "Layout tidied") }
     static var statusResetLayout: String { t("已恢复默认排序与文件夹", "Default layout restored") }
     static var statusLoginItemNote: String { t("请将 App Basket 移至“应用程序”文件夹后再开启开机自启", "Move App Basket to /Applications to enable Launch at Login") }
+
+    static var aboutSubtitle: String {
+        t("免费、轻量、原生的 macOS 启动台替代应用，支持四指捏合、液态玻璃与程序坞快捷菜单。",
+          "Free, lightweight, native macOS Launchpad alternative with trackpad pinch gestures, Liquid Glass, and Dock quick menu.")
+    }
+    static var openDataFolder: String { t("打开配置目录", "Open Config Folder") }
 
     // Permission Guide Window
     static var permHeaderTitle: String { t("配置权限以获得完整体验", "Set Up Permissions for Best Experience") }
