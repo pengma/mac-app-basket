@@ -27,7 +27,6 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
 
     switch glyph {
     case 0:
-        // Navigation compass / paper plane diamond
         let path = CGMutablePath()
         path.move(to: CGPoint(x: cx + r * 0.95, y: cy + r * 0.95))
         path.addLine(to: CGPoint(x: cx - r * 0.95, y: cy + r * 0.12))
@@ -36,9 +35,7 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
         path.closeSubpath()
         ctx.addPath(path)
         ctx.fillPath()
-
     case 1:
-        // Play triangle (Video / Media)
         let path = CGMutablePath()
         path.move(to: CGPoint(x: cx - r * 0.55, y: cy + r * 0.85))
         path.addLine(to: CGPoint(x: cx + r * 0.92, y: cy))
@@ -46,9 +43,7 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
         path.closeSubpath()
         ctx.addPath(path)
         ctx.fillPath()
-
     case 2:
-        // Chat bubble (Messages)
         let bubbleRect = CGRect(x: cx - r * 0.95, y: cy - r * 0.62, width: r * 1.9, height: r * 1.48)
         ctx.fillEllipse(in: bubbleRect)
         let tail = CGMutablePath()
@@ -58,9 +53,7 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
         tail.closeSubpath()
         ctx.addPath(tail)
         ctx.fillPath()
-
     case 3:
-        // Sun / Starburst (Notes / Weather / Creative)
         ctx.fillEllipse(in: CGRect(x: cx - r * 0.5, y: cy - r * 0.5, width: r, height: r))
         for i in 0..<8 {
             let angle = CGFloat(i) * .pi / 4.0
@@ -70,16 +63,12 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
             ctx.addLine(to: p2)
         }
         ctx.strokePath()
-
     case 4:
-        // Camera lens / Aperture
         let outer = CGRect(x: cx - r * 0.9, y: cy - r * 0.9, width: r * 1.8, height: r * 1.8)
         ctx.strokeEllipse(in: outer)
         let inner = CGRect(x: cx - r * 0.42, y: cy - r * 0.42, width: r * 0.84, height: r * 0.84)
         ctx.fillEllipse(in: inner)
-
     case 5:
-        // Envelope / Mail
         let envRect = CGRect(x: cx - r * 0.98, y: cy - r * 0.68, width: r * 1.96, height: r * 1.36)
         let envPath = CGPath(roundedRect: envRect, cornerWidth: r * 0.22, cornerHeight: r * 0.22, transform: nil)
         ctx.addPath(envPath)
@@ -88,9 +77,7 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
         ctx.addLine(to: CGPoint(x: cx, y: cy - r * 0.06))
         ctx.addLine(to: CGPoint(x: envRect.maxX - r * 0.14, y: envRect.maxY - r * 0.16))
         ctx.strokePath()
-
     case 6:
-        // Four-point sparkle (AI / Magic)
         let path = CGMutablePath()
         path.move(to: CGPoint(x: cx, y: cy + r * 1.05))
         path.addQuadCurve(to: CGPoint(x: cx + r * 1.05, y: cy), control: CGPoint(x: cx + r * 0.18, y: cy + r * 0.18))
@@ -100,9 +87,7 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
         path.closeSubpath()
         ctx.addPath(path)
         ctx.fillPath()
-
     case 7:
-        // Equalizer / Sliders (Tools / Music)
         let barW = r * 0.36
         let xs = [cx - r * 0.72, cx, cx + r * 0.72]
         let hs = [r * 1.15, r * 1.75, r * 0.85]
@@ -112,9 +97,7 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
             ctx.addPath(bPath)
             ctx.fillPath()
         }
-
     default:
-        // Minimalist Clock (Utilities)
         let clockRect = CGRect(x: cx - r * 0.92, y: cy - r * 0.92, width: r * 1.84, height: r * 1.84)
         ctx.strokeEllipse(in: clockRect)
         ctx.move(to: CGPoint(x: cx, y: cy + r * 0.55))
@@ -126,9 +109,9 @@ func drawGlyph(_ glyph: Int, in rect: CGRect, ctx: CGContext, color: CGColor) {
     ctx.restoreGState()
 }
 
-func renderPNG(size: Int) -> Data? {
+func renderCGImage(size: Int) -> CGImage? {
     let s = CGFloat(size)
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     guard let ctx = CGContext(
         data: nil,
         width: size,
@@ -144,7 +127,6 @@ func renderPNG(size: Int) -> Data? {
     let cornerRadius = rect.width * 0.225
     let bgPath = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-    // Keep exact same outer drop shadow & midnight-blue squircle background
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.015), blur: s * 0.03, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.35))
     ctx.addPath(bgPath)
@@ -163,18 +145,15 @@ func renderPNG(size: Int) -> Data? {
     let bgGradient = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0])!
     ctx.drawLinearGradient(bgGradient, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.minY), options: [])
 
-    // Subtle metallic rim on outer squircle
     ctx.addPath(bgPath)
     ctx.setStrokeColor(CGColor(red: 0.85, green: 0.89, blue: 0.96, alpha: 0.32))
     ctx.setLineWidth(max(1.2, s * 0.018))
     ctx.strokePath()
 
-    // 9 distinct colorful mini apps arranged in 3 rows x 3 columns
     let whiteGlyph = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
     let darkGlyph = CGColor(red: 0.16, green: 0.20, blue: 0.30, alpha: 0.92)
 
     let apps: [MiniAppStyle] = [
-        // Row 1: Sky Blue, Coral Red, Emerald Green
         MiniAppStyle(
             topColor: CGColor(red: 0.28, green: 0.70, blue: 1.00, alpha: 1.0),
             bottomColor: CGColor(red: 0.10, green: 0.44, blue: 0.94, alpha: 1.0),
@@ -193,7 +172,6 @@ func renderPNG(size: Int) -> Data? {
             glyphColor: whiteGlyph,
             glyph: 2
         ),
-        // Row 2: Warm Tangerine, Vivid Purple, Bright Cyan
         MiniAppStyle(
             topColor: CGColor(red: 1.00, green: 0.74, blue: 0.24, alpha: 1.0),
             bottomColor: CGColor(red: 0.96, green: 0.48, blue: 0.08, alpha: 1.0),
@@ -212,7 +190,6 @@ func renderPNG(size: Int) -> Data? {
             glyphColor: whiteGlyph,
             glyph: 5
         ),
-        // Row 3: Rose Pink, Indigo, Pearlescent Silver-White
         MiniAppStyle(
             topColor: CGColor(red: 1.00, green: 0.44, blue: 0.74, alpha: 1.0),
             bottomColor: CGColor(red: 0.86, green: 0.18, blue: 0.54, alpha: 1.0),
@@ -248,7 +225,6 @@ func renderPNG(size: Int) -> Data? {
             let tileRect = CGRect(x: x, y: y, width: tileSize, height: tileSize)
             let tilePath = CGPath(roundedRect: tileRect, cornerWidth: tileRadius, cornerHeight: tileRadius, transform: nil)
 
-            // Drop shadow behind each mini app icon
             ctx.saveGState()
             ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.01), blur: s * 0.018, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.42))
             ctx.addPath(tilePath)
@@ -256,20 +232,17 @@ func renderPNG(size: Int) -> Data? {
             ctx.fillPath()
             ctx.restoreGState()
 
-            // Gradient fill + subtle inner rim highlight
             ctx.saveGState()
             ctx.addPath(tilePath)
             ctx.clip()
             let grad = CGGradient(colorsSpace: colorSpace, colors: [app.topColor, app.bottomColor] as CFArray, locations: [0.0, 1.0])!
             ctx.drawLinearGradient(grad, start: CGPoint(x: tileRect.midX, y: tileRect.maxY), end: CGPoint(x: tileRect.midX, y: tileRect.minY), options: [])
 
-            // Top gloss highlight
             ctx.addPath(tilePath)
             ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.28))
             ctx.setLineWidth(max(0.8, s * 0.008))
             ctx.strokePath()
 
-            // Draw distinct mini app glyph inside tile (skip fine glyph details at 16px)
             if size >= 32 {
                 drawGlyph(app.glyph, in: tileRect, ctx: ctx, color: app.glyphColor)
             }
@@ -278,50 +251,35 @@ func renderPNG(size: Int) -> Data? {
     }
 
     ctx.restoreGState()
-
-    guard let cgImage = ctx.makeImage() else { return nil }
-    let mutableData = NSMutableData()
-    guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.png.identifier as CFString, 1, nil) else {
-        return nil
-    }
-    CGImageDestinationAddImage(dest, cgImage, nil)
-    guard CGImageDestinationFinalize(dest) else { return nil }
-    return mutableData as Data
+    return ctx.makeImage()
 }
 
-let icnsChunks: [(String, Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("icp6", 64),
-    ("ic07", 128),
-    ("ic08", 256),
-    ("ic09", 512),
-    ("ic10", 1024)
-]
-
-var body = Data()
-var previewPNG: Data?
-for (code, px) in icnsChunks {
-    if let png = renderPNG(size: px) {
-        if px == 512 { previewPNG = png }
-        body.append(contentsOf: code.utf8)
-        var chunkLen = UInt32(8 + png.count).bigEndian
-        body.append(Data(bytes: &chunkLen, count: 4))
-        body.append(png)
-    }
-}
-
-var icnsData = Data("icns".utf8)
-var totalLen = UInt32(8 + body.count).bigEndian
-icnsData.append(Data(bytes: &totalLen, count: 4))
-icnsData.append(body)
-
+let sizes = [16, 32, 64, 128, 256, 512, 1024]
 let outURL = URL(fileURLWithPath: outputPath)
 try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-try icnsData.write(to: outURL)
 
-if let previewPath, let previewPNG {
-    try? previewPNG.write(to: URL(fileURLWithPath: previewPath))
+guard let dest = CGImageDestinationCreateWithURL(outURL as CFURL, UTType.icns.identifier as CFString, sizes.count, nil) else {
+    fputs("Failed to create ICNS destination\n", stderr)
+    exit(1)
 }
 
-print("Generated \(outputPath) (\(icnsData.count) bytes)")
+for px in sizes {
+    if let cg = renderCGImage(size: px) {
+        CGImageDestinationAddImage(dest, cg, nil)
+        if px == 512, let previewPath {
+            let pURL = URL(fileURLWithPath: previewPath)
+            if let pDest = CGImageDestinationCreateWithURL(pURL as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(pDest, cg, nil)
+                CGImageDestinationFinalize(pDest)
+            }
+        }
+    }
+}
+
+guard CGImageDestinationFinalize(dest) else {
+    fputs("Failed to finalize ICNS\n", stderr)
+    exit(1)
+}
+
+let sizeBytes = (try? FileManager.default.attributesOfItem(atPath: outputPath)[.size] as? Int) ?? 0
+print("Generated standard TOC .icns at \(outputPath) (\(sizeBytes) bytes)")
