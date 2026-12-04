@@ -88,26 +88,58 @@ final class DockRightClickManager {
             return Unmanaged.passUnretained(event)
         }
 
-        // Hit-test AX element at cursor position
+        // Hit-test AX element at cursor position and walk up to AXDockItem if needed
         var elementRef: AXUIElement?
         let status = AXUIElementCopyElementAtPosition(systemWideElement, Float(cgLoc.x), Float(cgLoc.y), &elementRef)
-        guard status == .success, let element = elementRef else {
+        guard status == .success, let startElement = elementRef else {
             return Unmanaged.passUnretained(event)
         }
 
-        var roleObj: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleObj)
-        var subroleObj: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleObj)
-        let role = roleObj as? String ?? ""
-        let subrole = subroleObj as? String ?? ""
-        guard role == "AXDockItem" || subrole == "AXApplicationDockItem" else {
+        var dockItem: AXUIElement?
+        var current: AXUIElement? = startElement
+        for _ in 0..<4 {
+            guard let el = current else { break }
+            var roleObj: AnyObject?
+            AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleObj)
+            var subroleObj: AnyObject?
+            AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &subroleObj)
+            let role = roleObj as? String ?? ""
+            let subrole = subroleObj as? String ?? ""
+            if role == "AXDockItem" || subrole == "AXApplicationDockItem" {
+                dockItem = el
+                break
+            }
+            var parentObj: AnyObject?
+            if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentObj) == .success,
+               let parentObj {
+                current = (parentObj as! AXUIElement)
+            } else {
+                break
+            }
+        }
+
+        guard let matchedDockItem = dockItem else {
             return Unmanaged.passUnretained(event)
         }
 
+        var isOurApp = false
         var titleObj: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleObj)
-        guard let title = titleObj as? String, appMatchNames.contains(title) else {
+        AXUIElementCopyAttributeValue(matchedDockItem, kAXTitleAttribute as CFString, &titleObj)
+        if let title = titleObj as? String, appMatchNames.contains(title) {
+            isOurApp = true
+        }
+        if !isOurApp {
+            var urlObj: AnyObject?
+            AXUIElementCopyAttributeValue(matchedDockItem, kAXURLAttribute as CFString, &urlObj)
+            if let url = urlObj as? URL {
+                let targetPath = url.standardizedFileURL.path
+                let selfPath = Bundle.main.bundleURL.standardizedFileURL.path
+                if targetPath == selfPath || targetPath.hasSuffix("/App Basket.app") || targetPath.hasSuffix("/AppBasket.app") {
+                    isOurApp = true
+                }
+            }
+        }
+        guard isOurApp else {
             return Unmanaged.passUnretained(event)
         }
 

@@ -65,9 +65,11 @@ struct LaunchpadView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                // Backdrop
+                // Backdrop (explicitly framed to geo.size so wider wallpapers never push ZStack off-center!)
                 if !isWindowMode {
                     WallpaperBackdropView()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                         .ignoresSafeArea()
                         .scaleEffect(state.isAppearing ? 1.0 : 1.06)
                         .opacity(state.isAppearing ? 1.0 : 0.0)
@@ -75,6 +77,7 @@ struct LaunchpadView: View {
                         .onTapGesture { handleBackdropTap() }
                 } else {
                     Color.black.opacity(0.001)
+                        .frame(width: geo.size.width, height: geo.size.height)
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
                 }
@@ -1535,7 +1538,8 @@ private struct FolderPreviewIcon: View {
                         .frame(width: miniSize, height: miniSize)
                 }
             }
-            .padding(size * 0.12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(size * 0.13)
         }
         .frame(width: size, height: size)
     }

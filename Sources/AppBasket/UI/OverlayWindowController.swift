@@ -83,18 +83,23 @@ private final class LaunchpadPanel: NSPanel {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        if LayoutStore.shared.config.browseStyle == .paged,
-           abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) || event.phase == .began || event.phase == .ended || event.phase == .cancelled {
-            onHorizontalScrollEvent?(event)
-        } else {
-            super.scrollWheel(with: event)
+        if LayoutStore.shared.config.browseStyle == .paged {
+            // Forward all phased trackpad events & horizontal discrete wheel events so .ended is never dropped
+            if !event.phase.isEmpty || !event.momentumPhase.isEmpty || abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) {
+                onHorizontalScrollEvent?(event)
+                return
+            }
         }
+        super.scrollWheel(with: event)
     }
 }
 
 @MainActor
 final class OverlayWindowController {
     static let shared = OverlayWindowController()
+
+    /// Sits right above Menu Bar & Dock (26) while staying below macOS Screenshot HUD & floating thumbnail.
+    static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
 
     let state = OverlayState()
     var onOpenSettings: (() -> Void)?
@@ -107,7 +112,8 @@ final class OverlayWindowController {
 
     private var panel: LaunchpadPanel?
     private var scrollAccumulator: CGFloat = 0
-    private var didSwipeInCurrentGesture = false
+    private var lastScrollDeltaX: CGFloat = 0
+    private var isTrackingHorizontalSwipe = false
     private var lastDiscreteSwipeTime: TimeInterval = 0
     private var isVisible = false
     private var showGeneration: Int = 0
@@ -233,7 +239,7 @@ final class OverlayWindowController {
             backing: .buffered,
             defer: false
         )
-        p.level = .screenSaver
+        p.level = Self.overlayWindowLevel
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -341,13 +347,13 @@ final class OverlayWindowController {
         }
     }
 
-    /// Native Launchpad-style 1:1 finger-tracking pager: smooth, zero-bounce, strictly max 1 page per swipe.
+    /// Native Launchpad-style 1:1 finger-tracking pager with velocity flick detection: silky smooth, zero bounce, never sticks.
     private func handleHorizontalScrollEvent(_ event: NSEvent) {
         guard canNavigatePages else { return }
         let total = LayoutStore.shared.displayedPages().count
         guard total > 1 else { return }
 
-        // Completely ignore momentum / inertia tail after fingers lift so it never skips pages
+        // Completely ignore momentum / inertia tail after fingers lift so it never double-skips pages
         if !event.momentumPhase.isEmpty {
             return
         }
@@ -360,9 +366,10 @@ final class OverlayWindowController {
             return screenW
         }()
 
-        if event.phase == .began {
+        if event.phase == .mayBegin || event.phase == .began {
             scrollAccumulator = 0
-            didSwipeInCurrentGesture = false
+            lastScrollDeltaX = 0
+            isTrackingHorizontalSwipe = false
             var noAnim = Transaction()
             noAnim.disablesAnimations = true
             withTransaction(noAnim) {
@@ -373,8 +380,19 @@ final class OverlayWindowController {
 
         // Trackpad active gesture (.changed): 1:1 finger tracking
         if event.phase == .changed {
-            guard abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) || abs(scrollAccumulator) > 6 else { return }
-            scrollAccumulator += event.scrollingDeltaX * 1.45
+            let dx = event.scrollingDeltaX
+            let dy = event.scrollingDeltaY
+            if !isTrackingHorizontalSwipe {
+                if abs(dx) >= abs(dy) && abs(dx) > 0.2 {
+                    isTrackingHorizontalSwipe = true
+                } else {
+                    return
+                }
+            }
+            if abs(dx) > 0.05 {
+                lastScrollDeltaX = dx
+            }
+            scrollAccumulator += dx * 1.6
 
             var offset = scrollAccumulator
             if (state.currentPage == 0 && offset > 0) || (state.currentPage >= total - 1 && offset < 0) {
@@ -392,20 +410,24 @@ final class OverlayWindowController {
         }
 
         if event.phase == .ended || event.phase == .cancelled {
-            let threshold: CGFloat = max(65, pageWidth * 0.08)
+            let distanceThreshold: CGFloat = max(48, pageWidth * 0.055)
+            let isQuickLeftFlick = (scrollAccumulator <= -16 && lastScrollDeltaX <= -3.5)
+            let isQuickRightFlick = (scrollAccumulator >= 16 && lastScrollDeltaX >= 3.5)
+
             var targetPage = state.currentPage
-            if event.phase == .ended {
-                if scrollAccumulator <= -threshold && state.currentPage < total - 1 {
+            if event.phase == .ended && isTrackingHorizontalSwipe {
+                if (scrollAccumulator <= -distanceThreshold || isQuickLeftFlick) && state.currentPage < total - 1 {
                     targetPage = state.currentPage + 1
-                } else if scrollAccumulator >= threshold && state.currentPage > 0 {
+                } else if (scrollAccumulator >= distanceThreshold || isQuickRightFlick) && state.currentPage > 0 {
                     targetPage = state.currentPage - 1
                 }
             }
             scrollAccumulator = 0
-            didSwipeInCurrentGesture = false
+            lastScrollDeltaX = 0
+            isTrackingHorizontalSwipe = false
 
-            // Critically damped (dampingFraction: 1.0) glide: silky smooth with zero eye-straining bounce
-            withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+            // Critically damped (dampingFraction: 1.0) glide: crisp, natural, zero bounce
+            withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
                 state.currentPage = targetPage
                 state.liveScrollOffset = 0
             }

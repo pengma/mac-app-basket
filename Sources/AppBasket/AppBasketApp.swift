@@ -126,6 +126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return false
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if AXIsProcessTrusted() {
+            DockRightClickManager.shared.start()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         performCleanTeardown()
     }
@@ -203,10 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let settingsItem = NSMenuItem(title: L10n.settingsMenu, action: #selector(openSettings), keyEquivalent: "")
             settingsItem.target = self
             menu.addItem(settingsItem)
-
-            let quitItem = NSMenuItem(title: L10n.quitAppBasket, action: #selector(quitApp), keyEquivalent: "")
-            quitItem.target = self
-            menu.addItem(quitItem)
         }
 
         return menu
@@ -363,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             settingsWindow = window
         }
         let aboveOverlay = OverlayWindowController.shared.isOverlayVisible
-        settingsWindow?.level = aboveOverlay ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .normal
+        settingsWindow?.level = aboveOverlay ? NSWindow.Level(rawValue: OverlayWindowController.overlayWindowLevel.rawValue + 1) : .normal
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -391,14 +393,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             permissionWindow = window
         }
         let aboveOverlay = OverlayWindowController.shared.isOverlayVisible
-        permissionWindow?.level = aboveOverlay ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .normal
+        permissionWindow?.level = aboveOverlay ? NSWindow.Level(rawValue: OverlayWindowController.overlayWindowLevel.rawValue + 1) : .normal
         permissionWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     private func syncFloatingWindowLevels(overlayVisible: Bool) {
         let targetLevel: NSWindow.Level = overlayVisible
-            ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+            ? NSWindow.Level(rawValue: OverlayWindowController.overlayWindowLevel.rawValue + 1)
             : .normal
         if settingsWindow?.isVisible == true {
             settingsWindow?.level = targetLevel
