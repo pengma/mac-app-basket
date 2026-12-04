@@ -48,8 +48,13 @@ struct LaunchpadView: View {
         return isWindowMode ? base * 0.80 : base
     }
 
+    private var activeOpenFolder: FolderItem? {
+        guard let id = state.openFolderID else { return nil }
+        return store.folder(withID: id)
+    }
+
     private var hasActiveModal: Bool {
-        state.openFolderID != nil
+        activeOpenFolder != nil
             || state.creatingFolderApps != nil
             || state.renamingFolder != nil
             || state.renamingApp != nil
@@ -1186,6 +1191,10 @@ struct LaunchpadView: View {
         switch AppActionService.uninstallApp(app) {
         case .success:
             store.removeAppPermanently(bundlePath: app.bundlePath)
+            if let openID = state.openFolderID, store.folder(withID: openID) == nil {
+                state.openFolderID = nil
+                state.autoFocusFolderTitle = false
+            }
         case .failure:
             state.uninstallPermissionErrorApp = app
         }

@@ -15,7 +15,7 @@ struct AppBasketApp: App {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
     private var launchAtLoginMenuItem: NSMenuItem?
     private var settingsWindow: NSWindow?
@@ -302,10 +302,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.styleMask = [.titled, .closable]
             window.center()
             window.isReleasedWhenClosed = false
+            window.delegate = self
             permissionWindow = window
         }
         permissionWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let closed = notification.object as? NSWindow, closed == permissionWindow {
+            PermissionManager.shared.stopPolling()
+        }
     }
 
     @objc private func rescanApps() {

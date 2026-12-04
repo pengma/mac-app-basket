@@ -295,9 +295,7 @@ final class LayoutStore: ObservableObject {
                             existingPaths.insert(fresh.bundlePath)
                         }
                     }
-                    if freshApps.count == 1 {
-                        newPage.append(.app(freshApps[0]))
-                    } else if freshApps.count > 1 {
+                    if !freshApps.isEmpty {
                         folder.apps = freshApps
                         newPage.append(.folder(folder))
                     }
