@@ -41,7 +41,7 @@ final class SettingsViewModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var permManager = PermissionManager.shared
-    @ObservedObject private var vm = SettingsViewModel()
+    @StateObject private var vm = SettingsViewModel()
     let onOpenPermissionGuide: () -> Void
     let onUpdateMenuBarIcon: () -> Void
     let onRestartApp: () -> Void
@@ -119,12 +119,34 @@ struct SettingsView: View {
                     GlobalHotkeyManager.shared.apply(option: newOption)
                 }
 
-                Toggle(L10n.enablePinchToggle, isOn: $store.config.enableTrackpadPinch)
-                    .onChange(of: store.config.enableTrackpadPinch) { _, newValue in
-                        TrackpadGestureManager.shared.isEnabled = newValue
+                LabeledContent(L10n.trackpadGesture) {
+                    Menu {
+                        trackpadModeButton(.off)
+                        Divider()
+                        trackpadModeButton(.fourOrFiveFingerPinch)
+                        trackpadModeButton(.threeFingerPinch)
+                        trackpadModeButton(.fiveFingerPinch)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(store.config.trackpadGestureMode.title)
+                                .foregroundColor(.primary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
 
-                if store.config.enableTrackpadPinch {
+                if store.config.trackpadGestureMode != .off {
                     HStack {
                         Text(L10n.pinchSensitivity)
                         Slider(value: $store.config.pinchSensitivity, in: 0.3...1.0, step: 0.05)
@@ -160,6 +182,7 @@ struct SettingsView: View {
                 Toggle(L10n.showDockIcon, isOn: $store.config.showDockIcon)
                     .onChange(of: store.config.showDockIcon) { _, show in
                         NSApp.setActivationPolicy(show ? .regular : .accessory)
+                        NSApp.activate(ignoringOtherApps: true)
                     }
 
                 Picker(L10n.dockMenu, selection: $store.config.dockMenuMode) {
@@ -176,6 +199,31 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private func trackpadModeButton(_ mode: TrackpadGestureMode) -> some View {
+        Button {
+            store.config.trackpadGestureMode = mode
+            store.config.enableTrackpadPinch = (mode != .off)
+            TrackpadGestureManager.shared.gestureMode = mode
+        } label: {
+            if let subtitle = mode.subtitle {
+                if store.config.trackpadGestureMode == mode {
+                    Text("✓ \(mode.title)")
+                    Text(subtitle)
+                } else {
+                    Text(mode.title)
+                    Text(subtitle)
+                }
+            } else {
+                if store.config.trackpadGestureMode == mode {
+                    Label(mode.title, systemImage: "checkmark")
+                } else {
+                    Text(mode.title)
+                }
+            }
+        }
     }
 
     // MARK: - Appearance Tab

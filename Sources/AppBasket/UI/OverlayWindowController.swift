@@ -44,11 +44,17 @@ private final class LaunchpadPanel: NSPanel {
             onEscape?()
             return
         }
-        if event.keyCode == 123 { // Left arrow
+        let state = OverlayWindowController.shared.state
+        let allowPageNav = state.searchText.isEmpty
+            && state.renamingApp == nil
+            && state.openFolderID == nil
+            && state.uninstallingApp == nil
+            && state.uninstallPermissionErrorApp == nil
+        if allowPageNav && event.keyCode == 123 { // Left arrow
             onPageDelta?(-1)
             return
         }
-        if event.keyCode == 124 { // Right arrow
+        if allowPageNav && event.keyCode == 124 { // Right arrow
             onPageDelta?(1)
             return
         }
@@ -94,7 +100,11 @@ final class OverlayWindowController {
         guard !isVisible else { return }
 
         let mouseLocation = NSEvent.mouseLocation
-        let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first else {
+            return
+        }
 
         if panel == nil {
             createPanel(for: targetScreen)
@@ -137,8 +147,9 @@ final class OverlayWindowController {
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
-                self?.panel?.orderOut(nil)
-                self?.state.resetTransientState()
+                guard let self, !self.isVisible else { return }
+                self.panel?.orderOut(nil)
+                self.state.resetTransientState()
             }
         })
     }

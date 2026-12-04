@@ -11,6 +11,7 @@ final class HotCornerManager {
     var onTrigger: (() -> Void)?
 
     private var globalMonitor: Any?
+    private var localMonitor: Any?
     private var isInsideCorner = false
     private var lastTriggerTime: TimeInterval = 0
 
@@ -24,12 +25,22 @@ final class HotCornerManager {
                 self?.checkCursorPosition()
             }
         }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            Task { @MainActor in
+                self?.checkCursorPosition()
+            }
+            return event
+        }
     }
 
     func stop() {
         if let globalMonitor {
             NSEvent.removeMonitor(globalMonitor)
             self.globalMonitor = nil
+        }
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
         }
         isInsideCorner = false
     }

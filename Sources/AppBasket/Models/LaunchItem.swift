@@ -219,8 +219,34 @@ enum DockMenuMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum TrackpadGestureMode: String, Codable, CaseIterable, Identifiable {
+    case off
+    case fourOrFiveFingerPinch
+    case threeFingerPinch
+    case fiveFingerPinch
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return L10n.trackpadOff
+        case .fourOrFiveFingerPinch: return L10n.trackpadFourOrFive
+        case .threeFingerPinch: return L10n.trackpadThree
+        case .fiveFingerPinch: return L10n.trackpadFive
+        }
+    }
+
+    var subtitle: String? {
+        switch self {
+        case .fourOrFiveFingerPinch: return L10n.trackpadSystemDefault
+        default: return nil
+        }
+    }
+}
+
 struct PinchPadConfig: Codable, Equatable {
     var enableTrackpadPinch: Bool = true
+    var trackpadGestureMode: TrackpadGestureMode = .fourOrFiveFingerPinch
     var pinchSensitivity: Double = 0.72
     var shortcutOption: ShortcutOption = .optionSpace
     var gridDensity: GridDensity = .classic
@@ -243,7 +269,14 @@ struct PinchPadConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        enableTrackpadPinch = try c.decodeIfPresent(Bool.self, forKey: .enableTrackpadPinch) ?? true
+        let legacyEnabled = try c.decodeIfPresent(Bool.self, forKey: .enableTrackpadPinch) ?? true
+        if let decodedMode = try c.decodeIfPresent(TrackpadGestureMode.self, forKey: .trackpadGestureMode) {
+            trackpadGestureMode = decodedMode
+            enableTrackpadPinch = (decodedMode != .off)
+        } else {
+            enableTrackpadPinch = legacyEnabled
+            trackpadGestureMode = legacyEnabled ? .fourOrFiveFingerPinch : .off
+        }
         pinchSensitivity = try c.decodeIfPresent(Double.self, forKey: .pinchSensitivity) ?? 0.72
         shortcutOption = try c.decodeIfPresent(ShortcutOption.self, forKey: .shortcutOption) ?? .optionSpace
         gridDensity = try c.decodeIfPresent(GridDensity.self, forKey: .gridDensity) ?? .classic

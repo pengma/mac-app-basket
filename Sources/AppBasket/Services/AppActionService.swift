@@ -55,16 +55,18 @@ enum AppActionService {
         <dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>\(escapedPath)</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>
         """
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-        proc.arguments = ["write", "com.apple.dock", "persistent-apps", "-array-add", dictEntry]
-        try? proc.run()
-        proc.waitUntilExit()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+            proc.arguments = ["write", "com.apple.dock", "persistent-apps", "-array-add", dictEntry]
+            try? proc.run()
+            proc.waitUntilExit()
 
-        let killProc = Process()
-        killProc.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        killProc.arguments = ["Dock"]
-        try? killProc.run()
+            let killProc = Process()
+            killProc.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            killProc.arguments = ["Dock"]
+            try? killProc.run()
+        }
     }
 
     /// Opens Finder's native "Get Info" inspector window for the app.

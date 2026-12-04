@@ -399,22 +399,15 @@ final class LayoutStore: ObservableObject {
         guard let source = findLocation(ofEntryID: id),
               targetPage >= 0 && targetPage < pages.count else { return }
 
-        let entry = pages[source.page].remove(at: source.index)
-        var destIdx = max(0, min(targetIndex, pages[targetPage].count))
+        var destIdx = targetIndex
         if source.page == targetPage && source.index < destIdx {
-            destIdx = min(destIdx, pages[targetPage].count)
+            destIdx -= 1
         }
+        let entry = pages[source.page].remove(at: source.index)
+        destIdx = max(0, min(destIdx, pages[targetPage].count))
         pages[targetPage].insert(entry, at: destIdx)
 
-        let cap = config.gridDensity.pageCapacity
-        if pages[targetPage].count > cap {
-            let overflow = pages[targetPage].removeLast()
-            if targetPage + 1 < pages.count {
-                pages[targetPage + 1].insert(overflow, at: 0)
-            } else {
-                pages.append([overflow])
-            }
-        }
+        cascadeOverflow(from: targetPage)
         saveLayout()
     }
 
@@ -430,14 +423,24 @@ final class LayoutStore: ObservableObject {
         if targetPage >= pages.count {
             pages.append([entry])
         } else {
-            let cap = config.gridDensity.pageCapacity
             pages[targetPage].append(entry)
-            if pages[targetPage].count > cap {
-                let overflow = pages[targetPage].removeLast()
-                pages.append([overflow])
-            }
+            cascadeOverflow(from: targetPage)
         }
         saveLayout()
+    }
+
+    private func cascadeOverflow(from startPage: Int) {
+        let cap = config.gridDensity.pageCapacity
+        var p = startPage
+        while p < pages.count && pages[p].count > cap {
+            let overflow = pages[p].removeLast()
+            if p + 1 < pages.count {
+                pages[p + 1].insert(overflow, at: 0)
+            } else {
+                pages.append([overflow])
+            }
+            p += 1
+        }
     }
 
     func moveApp(_ app: AppItem, toFolder targetFolderID: UUID) {

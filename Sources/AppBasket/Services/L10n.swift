@@ -108,6 +108,11 @@ enum L10n {
     static var sectionGestureShortcut: String { t("触控板手势与快捷键", "Trackpad Gesture & Shortcut") }
     static var enablePinchToggle: String { t("启用四指/五指捏合呼出", "Enable 4/5-Finger Pinch Gesture") }
     static var trackpadGesture: String { t("触控板", "Trackpad") }
+    static var trackpadOff: String { t("关", "Off") }
+    static var trackpadFourOrFive: String { t("四指或五指捏合", "4 or 5-Finger Pinch") }
+    static var trackpadSystemDefault: String { t("系统默认", "System Default") }
+    static var trackpadThree: String { t("三指捏合", "3-Finger Pinch") }
+    static var trackpadFive: String { t("五指捏合", "5-Finger Pinch") }
     static var pinchSensitivity: String { t("捏合灵敏度", "Pinch Sensitivity") }
     static var sensHigh: String { t("高", "High") }
     static var sensMedium: String { t("适中", "Medium") }

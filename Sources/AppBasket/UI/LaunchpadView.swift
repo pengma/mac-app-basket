@@ -29,9 +29,13 @@ struct LaunchpadView: View {
     let onRestartApp: () -> Void
     let onQuitApp: () -> Void
 
-    @ObservedObject private var dragState = LaunchpadDragState()
-    @ObservedObject private var renameState = RenameDialogState()
+    @StateObject private var dragState = LaunchpadDragState()
+    @StateObject private var renameState = RenameDialogState()
     @FocusState private var isSearchFocused: Bool
+
+    private var isWindowMode: Bool {
+        store.config.displayMode == .window
+    }
 
     private var iconSize: CGFloat {
         let base: CGFloat
@@ -40,7 +44,7 @@ struct LaunchpadView: View {
         case .classic: base = 86
         case .compact: base = 76
         }
-        return store.config.displayMode == .window ? base * 0.86 : base
+        return isWindowMode ? base * 0.80 : base
     }
 
     private var hasActiveModal: Bool {
@@ -51,93 +55,102 @@ struct LaunchpadView: View {
     }
 
     var body: some View {
-        ZStack {
-            // Backdrop
-            if store.config.displayMode == .fullscreen {
-                VisualEffectView(material: .fullScreenUI, blendingMode: .behindWindow)
-                    .ignoresSafeArea()
-                Color.black.opacity(0.26)
-                    .ignoresSafeArea()
-                    .onTapGesture { handleBackdropTap() }
-            } else {
-                Color.black.opacity(0.14)
-                    .ignoresSafeArea()
-                    .onTapGesture { handleBackdropTap() }
-            }
-
-            // Main Surface (Fullscreen vs Floating Liquid Glass Window)
-            Group {
-                if store.config.displayMode == .fullscreen {
-                    mainContent
+        GeometryReader { geo in
+            ZStack {
+                // Backdrop
+                if !isWindowMode {
+                    VisualEffectView(material: .fullScreenUI, blendingMode: .behindWindow)
+                        .ignoresSafeArea()
+                    Color.black.opacity(0.26)
+                        .ignoresSafeArea()
+                        .onTapGesture { handleBackdropTap() }
                 } else {
-                    mainContent
-                        .frame(width: 1060, height: 680)
-                        .background(
-                            LiquidGlassSurface(
-                                cornerRadius: 30,
-                                style: .regular,
-                                tintColor: NSColor.black.withAlphaComponent(0.24),
-                                isInteractive: false
+                    // Transparent click-outside dismissal layer (keeps desktop bright & crisp like LaunchOS window mode)
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { handleBackdropTap() }
+                }
+
+                // Main Surface (Fullscreen vs Floating Liquid Glass Window)
+                Group {
+                    if !isWindowMode {
+                        fullscreenContent
+                    } else {
+                        let winW = min(980, max(680, geo.size.width - 72))
+                        let winH = min(680, max(500, geo.size.height - 72))
+                        windowContent
+                            .frame(width: winW, height: winH)
+                            .background(
+                                LiquidGlassSurface(
+                                    cornerRadius: 26,
+                                    style: .regular,
+                                    tintColor: nil,
+                                    isInteractive: false
+                                )
                             )
-                            .shadow(color: .black.opacity(0.42), radius: 40, y: 18)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
+                            )
+                            .shadow(color: .black.opacity(0.24), radius: 36, y: 14)
+                    }
+                }
+                .scaleEffect(state.isAppearing ? 1.0 : (isWindowMode ? 0.96 : 1.04))
+                .opacity(state.isAppearing ? 1.0 : 0.0)
+                .blur(radius: hasActiveModal ? 10 : 0)
+                .allowsHitTesting(!hasActiveModal)
+
+                // Folder Modal Overlay
+                if let folderID = state.openFolderID,
+                   let folder = store.folder(withID: folderID) {
+                    FolderModalView(
+                        folder: folder,
+                        store: store,
+                        state: state,
+                        currentPage: state.currentPage,
+                        onClose: {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                state.openFolderID = nil
+                            }
+                        },
+                        onDismissOverlay: onDismiss,
+                        onLaunchApp: onLaunchApp,
+                        onRequestRename: { app in
+                            renameState.text = store.displayName(for: app)
+                            state.renamingApp = app
+                        },
+                        onRequestUninstall: { app in
+                            state.uninstallingApp = app
+                        }
+                    )
+                    .transition(.scale(scale: 0.88).combined(with: .opacity))
+                    .zIndex(10)
+                }
+
+                // Rename App Modal
+                if let app = state.renamingApp {
+                    renameModal(for: app)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .zIndex(20)
+                }
+
+                // Uninstall Confirmation Modal
+                if let app = state.uninstallingApp {
+                    uninstallConfirmModal(for: app)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .zIndex(25)
+                }
+
+                // Uninstall Permission Guide Modal
+                if let app = state.uninstallPermissionErrorApp {
+                    uninstallPermissionModal(for: app)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .zIndex(30)
                 }
             }
-            .scaleEffect(state.isAppearing ? 1.0 : 1.04)
-            .opacity(state.isAppearing ? 1.0 : 0.0)
-            .blur(radius: hasActiveModal ? 12 : 0)
-            .allowsHitTesting(!hasActiveModal)
-
-            // Folder Modal Overlay
-            if let folderID = state.openFolderID,
-               let folder = store.folder(withID: folderID) {
-                FolderModalView(
-                    folder: folder,
-                    store: store,
-                    state: state,
-                    currentPage: state.currentPage,
-                    onClose: {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            state.openFolderID = nil
-                        }
-                    },
-                    onDismissOverlay: onDismiss,
-                    onLaunchApp: onLaunchApp,
-                    onRequestRename: { app in
-                        renameState.text = store.displayName(for: app)
-                        state.renamingApp = app
-                    },
-                    onRequestUninstall: { app in
-                        state.uninstallingApp = app
-                    }
-                )
-                .transition(.scale(scale: 0.88).combined(with: .opacity))
-                .zIndex(10)
-            }
-
-            // Rename App Modal
-            if let app = state.renamingApp {
-                renameModal(for: app)
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-                    .zIndex(20)
-            }
-
-            // Uninstall Confirmation Modal
-            if let app = state.uninstallingApp {
-                uninstallConfirmModal(for: app)
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-                    .zIndex(25)
-            }
-
-            // Uninstall Permission Guide Modal
-            if let app = state.uninstallPermissionErrorApp {
-                uninstallPermissionModal(for: app)
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-                    .zIndex(30)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             isSearchFocused = true
         }
@@ -163,68 +176,168 @@ struct LaunchpadView: View {
         }
     }
 
-    private var mainContent: some View {
-        let isWindow = (store.config.displayMode == .window)
+    // MARK: - Fullscreen Layout
+
+    private var fullscreenContent: some View {
         let displayedPages = store.displayedPages()
+        let safePage = min(max(0, state.currentPage), max(0, displayedPages.count - 1))
 
         return VStack(spacing: 0) {
-            // Top Bar: Search Pill with ... Menu + optional Jiggle Done button
             ZStack {
-                searchBar
+                fullscreenSearchBar
                 if state.isJiggleMode {
                     HStack {
                         Spacer()
-                        Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                state.isJiggleMode = false
-                            }
-                        } label: {
-                            Text(L10n.done)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 8)
-                                .background(
-                                    LiquidGlassSurface(
-                                        cornerRadius: 16,
-                                        style: .regular,
-                                        tintColor: NSColor.systemBlue.withAlphaComponent(0.35),
-                                        isInteractive: true
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, isWindow ? 28 : 56)
+                        jiggleDoneButton
+                            .padding(.trailing, 56)
                     }
                 }
             }
-            .padding(.top, isWindow ? 24 : 38)
-            .padding(.bottom, isWindow ? 16 : 24)
+            .padding(.top, 38)
+            .padding(.bottom, 24)
 
-            // Main Content Area
             if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchResultsGrid
             } else if store.config.browseStyle == .scroll {
                 scrollableGrid
             } else {
-                pagedGrid(displayedPages: displayedPages)
+                pagedGrid(displayedPages: displayedPages, safePage: safePage)
             }
 
             Spacer(minLength: 8)
 
-            // Page Indicator Dots (only in Paged mode without active search)
             if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
-                pageIndicator(pageCount: displayedPages.count)
-                    .padding(.bottom, isWindow ? 18 : 28)
+                pageIndicator(pageCount: displayedPages.count, activePage: safePage)
+                    .padding(.bottom, 28)
             } else {
-                Spacer().frame(height: isWindow ? 14 : 24)
+                Spacer().frame(height: 24)
             }
         }
     }
 
-    // MARK: - Search Bar + Right "..." Settings Menu
+    // MARK: - Floating Window Layout (LaunchOS-style)
 
-    private var searchBar: some View {
+    private var windowContent: some View {
+        let displayedPages = store.displayedPages()
+        let safePage = min(max(0, state.currentPage), max(0, displayedPages.count - 1))
+
+        return VStack(spacing: 0) {
+            // Integrated full-width top search header bar
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundColor(.secondary)
+
+                TextField(L10n.searchPlaceholder, text: $state.searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 17))
+                    .foregroundColor(.primary)
+                    .focused($isSearchFocused)
+                    .onSubmit {
+                        let matches = store.searchApps(query: state.searchText)
+                        if let first = matches.first {
+                            onLaunchApp(first)
+                        }
+                    }
+
+                if !state.searchText.isEmpty {
+                    Button {
+                        state.searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if state.isJiggleMode {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            state.isJiggleMode = false
+                        }
+                    } label: {
+                        Text(L10n.done)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                moreOptionsMenu(iconColor: .secondary, iconSize: 19)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.09))
+                .frame(height: 1)
+
+            // App Grid Content
+            if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchResultsGrid
+                    .padding(.top, 10)
+            } else if store.config.browseStyle == .scroll {
+                scrollableGrid
+                    .padding(.top, 8)
+            } else {
+                pagedGrid(displayedPages: displayedPages, safePage: safePage)
+                    .padding(.top, 16)
+            }
+
+            Spacer(minLength: 4)
+
+            // Minimal Page Indicator Dots at bottom
+            if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
+                HStack(spacing: 8) {
+                    ForEach(0..<displayedPages.count, id: \.self) { idx in
+                        Circle()
+                            .fill(idx == safePage ? Color.primary.opacity(0.75) : Color.primary.opacity(0.22))
+                            .frame(width: 7, height: 7)
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                                    state.currentPage = idx
+                                }
+                            }
+                    }
+                }
+                .padding(.bottom, 16)
+            } else {
+                Spacer().frame(height: 14)
+            }
+        }
+    }
+
+    private var jiggleDoneButton: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.18)) {
+                state.isJiggleMode = false
+            }
+        } label: {
+            Text(L10n.done)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .background(
+                    LiquidGlassSurface(
+                        cornerRadius: 16,
+                        style: .regular,
+                        tintColor: NSColor.systemBlue.withAlphaComponent(0.35),
+                        isInteractive: true
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Fullscreen Search Bar + Right "..." Settings Menu
+
+    private var fullscreenSearchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
@@ -253,114 +366,7 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
 
-            // Three-dot (...) menu matching LaunchOS (100% free, no PRO badges)
-            Menu {
-                Button {
-                    onOpenSettings()
-                } label: {
-                    Label(L10n.settings, systemImage: "gearshape")
-                }
-
-                Divider()
-
-                // Sort By Submenu
-                Menu("\(L10n.sortBy) (\(store.config.sortOption.shortTitle))") {
-                    sortMenuButton(.custom, title: L10n.sortCustom)
-
-                    Menu(L10n.sortName) {
-                        sortMenuButton(.nameAsc, title: L10n.sortNameAsc)
-                        sortMenuButton(.nameDesc, title: L10n.sortNameDesc)
-                    }
-
-                    Menu(L10n.sortDateAdded) {
-                        sortMenuButton(.dateAddedDesc, title: L10n.sortDateNewest)
-                        sortMenuButton(.dateAddedAsc, title: L10n.sortDateOldest)
-                    }
-
-                    Menu(L10n.sortLastUsed) {
-                        sortMenuButton(.lastUsedDesc, title: L10n.sortLastUsedRecent)
-                        sortMenuButton(.lastUsedAsc, title: L10n.sortLastUsedOldest)
-                    }
-
-                    Menu(L10n.sortMostUsed) {
-                        sortMenuButton(.mostUsedDesc, title: L10n.sortMostUsedHigh)
-                        sortMenuButton(.mostUsedAsc, title: L10n.sortMostUsedLow)
-                    }
-                }
-
-                Divider()
-
-                // Display Mode Submenu
-                Menu(L10n.displayMode) {
-                    ForEach(DisplayMode.allCases) { mode in
-                        Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                store.config.displayMode = mode
-                            }
-                        } label: {
-                            if store.config.displayMode == mode {
-                                Label(mode.title, systemImage: "checkmark")
-                            } else {
-                                Text(mode.title)
-                            }
-                        }
-                    }
-                }
-
-                // Browse Style Submenu
-                Menu(L10n.browseStyle) {
-                    ForEach(BrowseStyle.allCases) { style in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                store.config.browseStyle = style
-                            }
-                        } label: {
-                            if store.config.browseStyle == style {
-                                Label(style.title, systemImage: "checkmark")
-                            } else {
-                                Text(style.title)
-                            }
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button(L10n.tidyLayout) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                        store.tidyLayout()
-                        state.currentPage = 0
-                    }
-                }
-
-                Divider()
-
-                Button(L10n.permissionsGuide) {
-                    onOpenPermissionGuide()
-                }
-
-                Button(L10n.rescanApps) {
-                    IconCache.shared.clear()
-                    store.rescanApps(preserveLayout: true)
-                }
-
-                Divider()
-
-                Button(L10n.restart) {
-                    onRestartApp()
-                }
-
-                Button(L10n.quit) {
-                    onQuitApp()
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundColor(.white.opacity(0.78))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            moreOptionsMenu(iconColor: .white.opacity(0.78), iconSize: 16)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -374,6 +380,118 @@ struct LaunchpadView: View {
             )
             .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
         )
+    }
+
+    private func moreOptionsMenu(iconColor: Color, iconSize: CGFloat) -> some View {
+        Menu {
+            Button {
+                onOpenSettings()
+            } label: {
+                Label(L10n.settings, systemImage: "gearshape")
+            }
+            .keyboardShortcut(",", modifiers: .command)
+
+            Divider()
+
+            // Sort By Submenu
+            Menu("\(L10n.sortBy) (\(store.config.sortOption.shortTitle))") {
+                sortMenuButton(.custom, title: L10n.sortCustom)
+
+                Menu(L10n.sortName) {
+                    sortMenuButton(.nameAsc, title: L10n.sortNameAsc)
+                    sortMenuButton(.nameDesc, title: L10n.sortNameDesc)
+                }
+
+                Menu(L10n.sortDateAdded) {
+                    sortMenuButton(.dateAddedDesc, title: L10n.sortDateNewest)
+                    sortMenuButton(.dateAddedAsc, title: L10n.sortDateOldest)
+                }
+
+                Menu(L10n.sortLastUsed) {
+                    sortMenuButton(.lastUsedDesc, title: L10n.sortLastUsedRecent)
+                    sortMenuButton(.lastUsedAsc, title: L10n.sortLastUsedOldest)
+                }
+
+                Menu(L10n.sortMostUsed) {
+                    sortMenuButton(.mostUsedDesc, title: L10n.sortMostUsedHigh)
+                    sortMenuButton(.mostUsedAsc, title: L10n.sortMostUsedLow)
+                }
+            }
+
+            Divider()
+
+            // Display Mode Submenu
+            Menu(L10n.displayMode) {
+                ForEach(DisplayMode.allCases) { mode in
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            store.config.displayMode = mode
+                        }
+                    } label: {
+                        if store.config.displayMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+            }
+
+            // Browse Style Submenu
+            Menu(L10n.browseStyle) {
+                ForEach(BrowseStyle.allCases) { style in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.config.browseStyle = style
+                        }
+                    } label: {
+                        if store.config.browseStyle == style {
+                            Label(style.title, systemImage: "checkmark")
+                        } else {
+                            Text(style.title)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button(L10n.tidyLayout) {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                    store.tidyLayout()
+                    state.currentPage = 0
+                }
+            }
+
+            Divider()
+
+            Button(L10n.permissionsGuide) {
+                onOpenPermissionGuide()
+            }
+
+            Button(L10n.rescanApps) {
+                IconCache.shared.clear()
+                store.rescanApps(preserveLayout: true)
+            }
+
+            Divider()
+
+            Button(L10n.restart) {
+                onRestartApp()
+            }
+
+            Button(L10n.quit) {
+                onQuitApp()
+            }
+            .keyboardShortcut("q", modifiers: .command)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: iconSize, weight: .regular))
+                .foregroundColor(iconColor)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 
     private func sortMenuButton(_ option: SortOption, title: String) -> some View {
@@ -393,30 +511,32 @@ struct LaunchpadView: View {
 
     // MARK: - Paged Grid
 
-    private func pagedGrid(displayedPages: [[GridEntry]]) -> some View {
-        let safePage = min(max(0, state.currentPage), max(0, displayedPages.count - 1))
+    private func pagedGrid(displayedPages: [[GridEntry]], safePage: Int) -> some View {
         let entries = displayedPages.indices.contains(safePage) ? displayedPages[safePage] : []
         let colCount = store.config.gridDensity.columns
-        let isWindow = (store.config.displayMode == .window)
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindow ? 84 : 100, maximum: isWindow ? 140 : 170), spacing: isWindow ? 10 : 16),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
             count: colCount
         )
 
         return HStack(spacing: 0) {
-            pageEdgeButton(direction: -1, enabled: safePage > 0, pageCount: displayedPages.count)
+            if !isWindowMode {
+                pageEdgeButton(direction: -1, enabled: safePage > 0, pageCount: displayedPages.count)
+            }
 
-            LazyVGrid(columns: columns, spacing: isWindow ? 18 : 26) {
+            LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                     makeTile(entry: entry, page: safePage, index: index)
                 }
             }
-            .padding(.horizontal, isWindow ? 16 : 44)
-            .frame(maxWidth: isWindow ? 960 : 1280)
+            .padding(.horizontal, isWindowMode ? 28 : 44)
+            .frame(maxWidth: isWindowMode ? .infinity : 1280)
             .id("\(safePage)-\(store.config.sortOption.rawValue)")
             .transition(.opacity)
 
-            pageEdgeButton(direction: 1, enabled: safePage < displayedPages.count - 1, pageCount: displayedPages.count)
+            if !isWindowMode {
+                pageEdgeButton(direction: 1, enabled: safePage < displayedPages.count - 1, pageCount: displayedPages.count)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -426,21 +546,20 @@ struct LaunchpadView: View {
     private var scrollableGrid: some View {
         let entries = store.displayedFlatEntries()
         let colCount = store.config.gridDensity.columns
-        let isWindow = (store.config.displayMode == .window)
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindow ? 84 : 100, maximum: isWindow ? 140 : 170), spacing: isWindow ? 10 : 16),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
             count: colCount
         )
 
         return ScrollView {
-            LazyVGrid(columns: columns, spacing: isWindow ? 18 : 26) {
+            LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                     makeTile(entry: entry, page: nil, index: index)
                 }
             }
-            .padding(.horizontal, isWindow ? 36 : 72)
+            .padding(.horizontal, isWindowMode ? 28 : 72)
             .padding(.vertical, 12)
-            .frame(maxWidth: isWindow ? 980 : 1280)
+            .frame(maxWidth: isWindowMode ? .infinity : 1280)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -451,6 +570,7 @@ struct LaunchpadView: View {
             store: store,
             currentPage: page,
             iconSize: iconSize,
+            isWindowMode: isWindowMode,
             isJiggleMode: state.isJiggleMode,
             jigglePhase: index % 2 == 0 ? 1.0 : -1.0,
             dropIntent: dragState.dropTargets[entry.id] ?? .none,
@@ -487,8 +607,6 @@ struct LaunchpadView: View {
             of: [.text],
             delegate: GridEntryDropDelegate(
                 targetEntry: entry,
-                targetPage: page ?? 0,
-                targetIndex: index,
                 dragState: dragState,
                 store: store
             )
@@ -515,9 +633,8 @@ struct LaunchpadView: View {
 
     private var searchResultsGrid: some View {
         let matches = store.searchApps(query: state.searchText)
-        let isWindow = (store.config.displayMode == .window)
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindow ? 84 : 100, maximum: isWindow ? 140 : 170), spacing: isWindow ? 10 : 16),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
             count: store.config.gridDensity.columns
         )
 
@@ -527,21 +644,22 @@ struct LaunchpadView: View {
                     Spacer()
                     Image(systemName: "app.dashed")
                         .font(.system(size: 44, weight: .thin))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(isWindowMode ? .secondary.opacity(0.6) : .white.opacity(0.45))
                     Text(L10n.noMatchingApps)
                         .font(.system(size: 16))
-                        .foregroundColor(.white.opacity(0.65))
+                        .foregroundColor(isWindowMode ? .secondary : .white.opacity(0.65))
                     Spacer()
                 }
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: isWindow ? 18 : 26) {
+                    LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
                         ForEach(Array(matches.enumerated()), id: \.element.id) { idx, app in
                             GridEntryTile(
                                 entry: .app(app),
                                 store: store,
                                 currentPage: nil,
                                 iconSize: iconSize,
+                                isWindowMode: isWindowMode,
                                 isJiggleMode: state.isJiggleMode,
                                 jigglePhase: idx % 2 == 0 ? 1.0 : -1.0,
                                 dropIntent: .none,
@@ -566,24 +684,24 @@ struct LaunchpadView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, isWindow ? 36 : 72)
+                    .padding(.horizontal, isWindowMode ? 28 : 72)
                     .padding(.vertical, 12)
-                    .frame(maxWidth: isWindow ? 980 : 1280)
+                    .frame(maxWidth: isWindowMode ? .infinity : 1280)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Page Indicator
+    // MARK: - Fullscreen Page Indicator
 
-    private func pageIndicator(pageCount: Int) -> some View {
+    private func pageIndicator(pageCount: Int, activePage: Int) -> some View {
         HStack(spacing: 10) {
             ForEach(0..<pageCount, id: \.self) { idx in
                 Circle()
-                    .fill(idx == state.currentPage ? Color.white : Color.white.opacity(0.35))
+                    .fill(idx == activePage ? Color.white : Color.white.opacity(0.35))
                     .frame(width: 8, height: 8)
-                    .scaleEffect(idx == state.currentPage ? 1.15 : 1.0)
+                    .scaleEffect(idx == activePage ? 1.15 : 1.0)
                     .onTapGesture {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
                             state.currentPage = idx
@@ -820,6 +938,7 @@ private struct GridEntryTile: View {
     @ObservedObject var store: LayoutStore
     let currentPage: Int?
     let iconSize: CGFloat
+    let isWindowMode: Bool
     let isJiggleMode: Bool
     let jigglePhase: Double
     let dropIntent: DropIntent
@@ -829,7 +948,7 @@ private struct GridEntryTile: View {
     let onRequestRename: (AppItem) -> Void
     let onRequestUninstall: (AppItem) -> Void
 
-    @ObservedObject private var visual = TileVisualState()
+    @StateObject private var visual = TileVisualState()
 
     private var canUninstall: Bool {
         if case .app(let app) = entry {
@@ -840,7 +959,7 @@ private struct GridEntryTile: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 8) {
+            VStack(spacing: isWindowMode ? 6 : 8) {
                 ZStack(alignment: .topTrailing) {
                     Group {
                         switch entry {
@@ -850,15 +969,15 @@ private struct GridEntryTile: View {
                                 .interpolation(.high)
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: iconSize, height: iconSize)
-                                .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
+                                .shadow(color: .black.opacity(isWindowMode ? 0.14 : 0.28), radius: isWindowMode ? 5 : 8, y: isWindowMode ? 2 : 4)
                         case .folder(let folder):
-                            FolderPreviewIcon(folder: folder, size: iconSize)
+                            FolderPreviewIcon(folder: folder, size: iconSize, isWindowMode: isWindowMode)
                         }
                     }
                     .scaleEffect(dropIntent == .combineFolder ? 1.12 : (visual.isHovering && !isJiggleMode ? 1.05 : 1.0))
                     .overlay(
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(Color.white.opacity(dropIntent == .combineFolder ? 0.85 : 0), lineWidth: 3)
+                            .stroke((isWindowMode ? Color.accentColor : Color.white).opacity(dropIntent == .combineFolder ? 0.85 : 0), lineWidth: 3)
                             .padding(-4)
                     )
                     .animation(.easeOut(duration: 0.14), value: visual.isHovering)
@@ -870,9 +989,9 @@ private struct GridEntryTile: View {
                         } label: {
                             ZStack {
                                 Circle()
-                                    .fill(Color.white.opacity(0.92))
+                                    .fill(Color.white.opacity(0.95))
                                     .frame(width: 24, height: 24)
-                                    .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                                    .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
                                 Image(systemName: "xmark")
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(.black.opacity(0.8))
@@ -886,15 +1005,15 @@ private struct GridEntryTile: View {
                 .rotationEffect(.degrees(isJiggleMode ? visual.jiggleAngle : 0))
 
                 Text(store.displayName(for: entry))
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundColor(.white)
+                    .font(.system(size: isWindowMode ? 12.5 : 13, weight: .regular))
+                    .foregroundColor(isWindowMode ? .primary : .white)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
-                    .frame(maxWidth: 130)
+                    .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
+                    .frame(maxWidth: isWindowMode ? 116 : 130)
             }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 8)
+            .padding(.vertical, isWindowMode ? 4 : 6)
+            .padding(.horizontal, isWindowMode ? 4 : 8)
             .contentShape(Rectangle())
             .onHover { hovering in
                 visual.isHovering = hovering
@@ -918,7 +1037,7 @@ private struct GridEntryTile: View {
             if dropIntent == .insertBefore {
                 HStack {
                     Capsule()
-                        .fill(Color.white.opacity(0.9))
+                        .fill((isWindowMode ? Color.accentColor : Color.white).opacity(0.9))
                         .frame(width: 3.5, height: iconSize * 0.9)
                     Spacer()
                 }
@@ -926,7 +1045,7 @@ private struct GridEntryTile: View {
                 HStack {
                     Spacer()
                     Capsule()
-                        .fill(Color.white.opacity(0.9))
+                        .fill((isWindowMode ? Color.accentColor : Color.white).opacity(0.9))
                         .frame(width: 3.5, height: iconSize * 0.9)
                 }
             }
@@ -1044,6 +1163,7 @@ private struct GridEntryTile: View {
 private struct FolderPreviewIcon: View {
     let folder: FolderItem
     let size: CGFloat
+    let isWindowMode: Bool
 
     var body: some View {
         let previewApps = Array(folder.apps.prefix(9))
@@ -1051,13 +1171,23 @@ private struct FolderPreviewIcon: View {
         let spacing = size * 0.05
 
         ZStack {
-            LiquidGlassSurface(
-                cornerRadius: size * 0.22,
-                style: .clear,
-                tintColor: NSColor.white.withAlphaComponent(0.10),
-                isInteractive: true
-            )
-            .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
+            if isWindowMode {
+                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                            .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
+                    )
+                    .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
+            } else {
+                LiquidGlassSurface(
+                    cornerRadius: size * 0.22,
+                    style: .clear,
+                    tintColor: NSColor.white.withAlphaComponent(0.10),
+                    isInteractive: true
+                )
+                .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
+            }
 
             LazyVGrid(
                 columns: Array(repeating: GridItem(.fixed(miniSize), spacing: spacing), count: 3),
@@ -1081,17 +1211,15 @@ private struct FolderPreviewIcon: View {
 
 private struct GridEntryDropDelegate: DropDelegate {
     let targetEntry: GridEntry
-    let targetPage: Int
-    let targetIndex: Int
     let dragState: LaunchpadDragState
     let store: LayoutStore
 
     private func computeIntent(location: CGPoint, sourceID: String) -> DropIntent {
         guard sourceID != targetEntry.id else { return .none }
         let isSourceApp = sourceID.hasPrefix("app:")
-        if isSourceApp && location.x > 36 && location.x < 104 {
+        if isSourceApp && location.x > 32 && location.x < 96 {
             return .combineFolder
-        } else if location.x <= 36 {
+        } else if location.x <= 32 {
             return .insertBefore
         } else {
             return .insertAfter
@@ -1121,13 +1249,19 @@ private struct GridEntryDropDelegate: DropDelegate {
         guard let sourceID = dragState.draggedEntryID, sourceID != targetEntry.id else { return false }
         let intent = computeIntent(location: info.location, sourceID: sourceID)
 
+        if store.config.sortOption != .custom {
+            store.pages = store.displayedPages()
+            store.config.sortOption = .custom
+        }
+        guard let targetLoc = store.findLocation(ofEntryID: targetEntry.id) else { return false }
+
         switch intent {
         case .combineFolder:
             store.combineAppsIntoFolder(sourceAppID: sourceID, targetEntryID: targetEntry.id)
         case .insertBefore:
-            store.moveEntry(id: sourceID, toPage: targetPage, targetIndex: targetIndex)
+            store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index)
         case .insertAfter:
-            store.moveEntry(id: sourceID, toPage: targetPage, targetIndex: targetIndex + 1)
+            store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index + 1)
         case .none:
             return false
         }
@@ -1154,7 +1288,7 @@ private struct FolderModalView: View {
     let onRequestRename: (AppItem) -> Void
     let onRequestUninstall: (AppItem) -> Void
 
-    @ObservedObject private var editState = FolderEditState()
+    @StateObject private var editState = FolderEditState()
 
     var body: some View {
         VStack(spacing: 20) {
@@ -1313,7 +1447,7 @@ private struct FolderModalView: View {
             LiquidGlassSurface(
                 cornerRadius: 32,
                 style: .regular,
-                tintColor: NSColor.white.withAlphaComponent(0.08),
+                tintColor: NSColor.black.withAlphaComponent(0.26),
                 isInteractive: false
             )
             .shadow(color: .black.opacity(0.42), radius: 36, y: 14)

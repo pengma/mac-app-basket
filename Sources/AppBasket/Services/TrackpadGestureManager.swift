@@ -64,7 +64,7 @@ private func multitouchFrameCallback(
     points.reserveCapacity(count)
     for i in 0..<count {
         let t = touchPtr[i]
-        // State 3 = touching/stationary, 4 = moving, 1/2 = starting
+        // State 3 = touching/stationary, 4 = moving, 2 = starting
         if t.state >= 2 && t.state <= 5 {
             points.append((t.normalizedVector.position.x, t.normalizedVector.position.y))
         }
@@ -76,8 +76,39 @@ private func multitouchFrameCallback(
 final class TrackpadGestureManager {
     static let shared = TrackpadGestureManager()
 
-    var isEnabled: Bool = true
-    var sensitivity: Double = 0.72
+    private let lock = NSLock()
+    private var _gestureMode: TrackpadGestureMode = .fourOrFiveFingerPinch
+    private var _sensitivity: Double = 0.72
+
+    var gestureMode: TrackpadGestureMode {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _gestureMode
+        }
+        set {
+            lock.lock()
+            _gestureMode = newValue
+            maxSpread = 0
+            minSpread = 999
+            gestureTriggeredInCurrentTouch = false
+            lock.unlock()
+        }
+    }
+
+    var sensitivity: Double {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _sensitivity
+        }
+        set {
+            lock.lock()
+            _sensitivity = newValue
+            lock.unlock()
+        }
+    }
+
     var onPinchToggle: (() -> Void)?
 
     private var frameworkHandle: UnsafeMutableRawPointer?
@@ -91,7 +122,6 @@ final class TrackpadGestureManager {
     private var fnDeviceStop: MTDeviceStopFn?
 
     // Gesture state (protected by lock)
-    private let lock = NSLock()
     private var maxSpread: Float = 0
     private var minSpread: Float = 999
     private var gestureTriggeredInCurrentTouch = false
@@ -181,17 +211,35 @@ final class TrackpadGestureManager {
     }
 
     fileprivate func processTouches(_ points: [(Float, Float)], timestamp: Double) {
-        guard isEnabled else { return }
-
         lock.lock()
         defer { lock.unlock() }
 
-        if points.count < 4 {
-            // Reset state when fewer than 4 fingers are on the trackpad
-            if points.count < 2 {
+        let mode = _gestureMode
+        guard mode != .off else { return }
+
+        if points.count < 2 {
+            maxSpread = 0
+            minSpread = 999
+            gestureTriggeredInCurrentTouch = false
+            return
+        }
+
+        let matchesFingerCount: Bool
+        switch mode {
+        case .off:
+            matchesFingerCount = false
+        case .threeFingerPinch:
+            matchesFingerCount = (points.count == 3)
+        case .fourOrFiveFingerPinch:
+            matchesFingerCount = (points.count >= 4)
+        case .fiveFingerPinch:
+            matchesFingerCount = (points.count >= 5)
+        }
+
+        if !matchesFingerCount {
+            if !gestureTriggeredInCurrentTouch {
                 maxSpread = 0
                 minSpread = 999
-                gestureTriggeredInCurrentTouch = false
             }
             return
         }
@@ -231,12 +279,13 @@ final class TrackpadGestureManager {
             minSpread = avgSpread
         }
 
-        // Higher sensitivity -> smaller pinch delta needed (ratio closer to 0.84)
+        // Higher sensitivity -> smaller pinch delta needed (ratio closer to 0.82)
         // Lower sensitivity -> larger pinch delta needed (ratio closer to 0.62)
-        let clampedSens = Float(min(max(sensitivity, 0.2), 1.0))
+        let clampedSens = Float(min(max(_sensitivity, 0.2), 1.0))
         let shrinkThresholdRatio: Float = 0.62 + clampedSens * 0.20
+        let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.095 : 0.11
 
-        if maxSpread > 0.11 && avgSpread < maxSpread * shrinkThresholdRatio {
+        if maxSpread > minStartSpread && avgSpread < maxSpread * shrinkThresholdRatio {
             gestureTriggeredInCurrentTouch = true
             lastTriggerTime = now
             DispatchQueue.main.async { [weak self] in

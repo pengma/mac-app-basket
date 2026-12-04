@@ -34,9 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onRestartApp = { [weak self] in self?.restartApp() }
         overlay.onQuitApp = { [weak self] in self?.quitApp() }
 
-        // Configure Trackpad 4/5-finger pinch gesture
+        // Configure Trackpad pinch gesture
         let gestureMgr = TrackpadGestureManager.shared
-        gestureMgr.isEnabled = store.config.enableTrackpadPinch
+        gestureMgr.gestureMode = store.config.trackpadGestureMode
         gestureMgr.sensitivity = store.config.pinchSensitivity
         gestureMgr.onPinchToggle = {
             OverlayWindowController.shared.toggle()
@@ -238,17 +238,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func restartApp() {
+        OverlayWindowController.shared.hide()
+        TrackpadGestureManager.shared.stop()
+        GlobalHotkeyManager.shared.unregister()
+        HotCornerManager.shared.stop()
+
+        let pid = ProcessInfo.processInfo.processIdentifier
         let bundleURL = Bundle.main.bundleURL
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
-            DispatchQueue.main.async {
-                NSApp.terminate(nil)
-            }
-        }
+        let targetPath = bundleURL.pathExtension == "app"
+            ? bundleURL.path
+            : (Bundle.main.executableURL?.path ?? bundleURL.path)
+
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = [
+            "-c",
+            "while kill -0 \(pid) 2>/dev/null; do sleep 0.05; done; /usr/bin/open \"$1\"",
+            "_",
+            targetPath
+        ]
+        try? launcher.run()
+
+        NSApp.terminate(nil)
     }
 
     @objc private func quitApp() {
+        OverlayWindowController.shared.hide()
         NSApp.terminate(nil)
     }
 }
