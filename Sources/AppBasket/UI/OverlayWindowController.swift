@@ -86,11 +86,16 @@ private final class LaunchpadPanel: NSPanel {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        if LayoutStore.shared.config.browseStyle == .paged {
-            // Forward all phased trackpad events & horizontal discrete wheel events so .ended is never dropped
-            if !event.phase.isEmpty || !event.momentumPhase.isEmpty || abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) {
+        let controller = OverlayWindowController.shared
+        if controller.canNavigatePages {
+            let isHorizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+            // Only hijack horizontal page swipes; always let vertical scrolling pass through to ScrollViews/modals
+            if controller.isCurrentlyTrackingSwipe || isHorizontal {
                 onHorizontalScrollEvent?(event)
                 return
+            }
+            if event.phase == .mayBegin || event.phase == .began {
+                onHorizontalScrollEvent?(event)
             }
         }
         super.scrollWheel(with: event)
@@ -101,8 +106,9 @@ private final class LaunchpadPanel: NSPanel {
 final class OverlayWindowController {
     static let shared = OverlayWindowController()
 
-    /// Sits right above Menu Bar & Dock (26) while staying below macOS Screenshot HUD & floating thumbnail.
-    static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+    /// Fullscreen sits at MainMenu level (24) — covers Dock & Menu Bar while staying strictly below
+    /// macOS Status/Screenshot floating thumbnails (25+). Window mode uses .floating (3).
+    static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)))
 
     let state = OverlayState()
     let pagerScrollState = PagerScrollState()
@@ -122,8 +128,87 @@ final class OverlayWindowController {
     private var lastDiscreteSwipeTime: TimeInterval = 0
     private var isVisible = false
     private var showGeneration: Int = 0
+    private var screenshotMonitorTimer: Timer?
 
-    private init() {}
+    private init() {
+        setupScreenshotVisibilityObservers()
+    }
+
+    private func setupScreenshotVisibilityObservers() {
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier == "com.apple.screencaptureui" else { return }
+            Task { @MainActor in
+                self?.adjustLevelForScreenshotUI()
+                self?.startScreenshotMonitorTimer()
+            }
+        }
+        ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier == "com.apple.screencaptureui" else { return }
+            Task { @MainActor in
+                self?.stopScreenshotMonitorTimer()
+                self?.syncPanelAppearance()
+            }
+        }
+    }
+
+    private func startScreenshotMonitorTimer() {
+        screenshotMonitorTimer?.invalidate()
+        screenshotMonitorTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let running = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty
+                if !running {
+                    self.stopScreenshotMonitorTimer()
+                    self.syncPanelAppearance()
+                } else if self.isVisible {
+                    self.adjustLevelForScreenshotUI()
+                }
+            }
+        }
+    }
+
+    private func stopScreenshotMonitorTimer() {
+        screenshotMonitorTimer?.invalidate()
+        screenshotMonitorTimer = nil
+    }
+
+    /// Ensures macOS Screenshot HUD & post-capture floating thumbnail always stay in front of App Basket.
+    private func adjustLevelForScreenshotUI() {
+        guard let panel else { return }
+        let baseLevel: NSWindow.Level = (LayoutStore.shared.config.displayMode == .fullscreen)
+            ? Self.overlayWindowLevel
+            : .floating
+
+        let scApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui")
+        guard !scApps.isEmpty else {
+            if panel.level != baseLevel { panel.level = baseLevel }
+            return
+        }
+
+        let scPIDs = Set(scApps.map { $0.processIdentifier })
+        var minScreenshotLayer: Int? = nil
+        if let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for info in infoList {
+                guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, scPIDs.contains(pid),
+                      let layer = info[kCGWindowLayer as String] as? Int, layer >= 0 else { continue }
+                if let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                   let w = bounds["Width"] as? CGFloat, let h = bounds["Height"] as? CGFloat,
+                   w > 20, h > 20 {
+                    minScreenshotLayer = min(minScreenshotLayer ?? layer, layer)
+                }
+            }
+        }
+
+        if let scLayer = minScreenshotLayer, scLayer <= baseLevel.rawValue {
+            let target = NSWindow.Level(rawValue: max(Int(CGWindowLevelForKey(.normalWindow)), scLayer - 1))
+            if panel.level != target { panel.level = target }
+        } else if panel.level != baseLevel {
+            panel.level = baseLevel
+        }
+    }
 
     func toggle() {
         if isVisible {
@@ -199,6 +284,8 @@ final class OverlayWindowController {
     func syncPanelAppearance() {
         let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
         panel?.appearance = isFullscreen ? NSAppearance(named: .darkAqua) : nil
+        panel?.level = isFullscreen ? Self.overlayWindowLevel : .floating
+        adjustLevelForScreenshotUI()
     }
 
     func hide() {
@@ -331,7 +418,9 @@ final class OverlayWindowController {
         panel.contentView = hosting
     }
 
-    private var canNavigatePages: Bool {
+    var isCurrentlyTrackingSwipe: Bool { isTrackingHorizontalSwipe }
+
+    var canNavigatePages: Bool {
         LayoutStore.shared.config.browseStyle == .paged
             && state.openFolderID == nil
             && state.searchText.isEmpty

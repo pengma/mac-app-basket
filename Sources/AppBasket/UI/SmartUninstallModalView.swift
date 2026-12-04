@@ -197,7 +197,7 @@ struct SmartUninstallModalView: View {
                 .frame(height: 220)
             } else {
                 ScrollView {
-                    VStack(spacing: 8) {
+                    LazyVStack(spacing: 8) {
                         ForEach(UninstallFileCategory.allCases) { category in
                             let catItems = vm.items(in: category)
                             if !catItems.isEmpty {
@@ -340,7 +340,7 @@ struct SmartUninstallModalView: View {
 
     private func itemRow(_ item: UninstallCandidateItem) -> some View {
         let isSelected = vm.selectedPaths.contains(item.id)
-        let icon = NSWorkspace.shared.icon(forFile: item.url.path)
+        let icon = IconCache.shared.menuIcon(for: item.url.path)
 
         return HStack(spacing: 8) {
             Button {

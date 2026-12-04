@@ -17,7 +17,6 @@ final class LayoutStore: ObservableObject {
 
     private var allScannedByPath: [String: AppItem] = [:]
     private var addedDateCache: [String: TimeInterval] = [:]
-    private var accessDateCache: [String: TimeInterval] = [:]
     let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -87,13 +86,7 @@ final class LayoutStore: ObservableObject {
     private func lastUsedTimestamp(for entry: GridEntry) -> TimeInterval {
         switch entry {
         case .app(let app):
-            if let ts = config.lastLaunchedAt[app.bundlePath] { return ts }
-            if let cached = accessDateCache[app.bundlePath] { return cached }
-            let url = URL(fileURLWithPath: app.bundlePath)
-            let values = try? url.resourceValues(forKeys: [.contentAccessDateKey])
-            let ts = values?.contentAccessDate?.timeIntervalSince1970 ?? 0
-            accessDateCache[app.bundlePath] = ts
-            return ts
+            return config.lastLaunchedAt[app.bundlePath] ?? 0
         case .folder(let folder):
             return folder.apps.map { config.lastLaunchedAt[$0.bundlePath] ?? 0 }.max() ?? 0
         }
@@ -249,13 +242,15 @@ final class LayoutStore: ObservableObject {
             // Preserve all user folders, custom names, hidden apps & settings across DMG upgrades
             rescanApps(preserveLayout: true)
             // One-time non-destructive pinned Page 1 layout migration while keeping every folder & setting intact
-            if config.defaultFoldersVersion < 6 {
-                config.defaultFoldersVersion = 6
+            if config.defaultFoldersVersion < 7 {
+                config.defaultFoldersVersion = 7
+                config.sortOption = .custom
                 sortExistingLayoutByPinyinAZ()
             }
         } else {
             config.hasMigratedDefaultFolders = true
-            config.defaultFoldersVersion = 6
+            config.defaultFoldersVersion = 7
+            config.sortOption = .custom
             rescanApps(preserveLayout: false)
         }
     }
@@ -354,7 +349,6 @@ final class LayoutStore: ObservableObject {
 
     func rescanApps(preserveLayout: Bool = true) {
         addedDateCache.removeAll()
-        accessDateCache.removeAll()
         let scanned = AppScanner.scanAllApps()
         let allScanned = scanned.allApps
         allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
