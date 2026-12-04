@@ -60,16 +60,16 @@ final class WallpaperCache {
         let targetH = max(240, round(targetW * aspect))
         let thumbSize = NSSize(width: targetW, height: targetH)
 
-        let thumb = NSImage(size: thumbSize)
-        thumb.lockFocus()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        source.draw(
-            in: NSRect(origin: .zero, size: thumbSize),
-            from: NSRect(origin: .zero, size: source.size),
-            operation: .copy,
-            fraction: 1.0
-        )
-        thumb.unlockFocus()
+        let thumb = NSImage(size: thumbSize, flipped: false) { rect in
+            NSGraphicsContext.current?.imageInterpolation = .high
+            source.draw(
+                in: rect,
+                from: NSRect(origin: .zero, size: source.size),
+                operation: .copy,
+                fraction: 1.0
+            )
+            return true
+        }
 
         cachedURL = url
         cachedImage = thumb

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 final class OverlayState: ObservableObject {
     @Published var currentPage: Int = 0
+    @Published var liveScrollOffset: CGFloat = 0
     @Published var searchText: String = ""
     @Published var openFolderID: UUID? = nil
     @Published var autoFocusFolderTitle: Bool = false
@@ -17,6 +18,7 @@ final class OverlayState: ObservableObject {
     @Published var uninstallPermissionErrorApp: AppItem? = nil
 
     func resetTransientState() {
+        liveScrollOffset = 0
         searchText = ""
         openFolderID = nil
         autoFocusFolderTitle = false
@@ -99,6 +101,9 @@ final class OverlayWindowController {
     var onOpenPermissionGuide: (() -> Void)?
     var onRestartApp: (() -> Void)?
     var onQuitApp: (() -> Void)?
+    var onVisibilityChanged: ((Bool) -> Void)?
+
+    var isOverlayVisible: Bool { isVisible }
 
     private var panel: LaunchpadPanel?
     private var scrollAccumulator: CGFloat = 0
@@ -163,6 +168,7 @@ final class OverlayWindowController {
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         isVisible = true
+        onVisibilityChanged?(true)
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.22
@@ -188,6 +194,7 @@ final class OverlayWindowController {
         guard isVisible, let panel else { return }
         showGeneration &+= 1
         isVisible = false
+        onVisibilityChanged?(false)
         withAnimation(.easeIn(duration: 0.20)) {
             state.isAppearing = false
         }
@@ -202,6 +209,12 @@ final class OverlayWindowController {
                 self.state.resetTransientState()
             }
         })
+    }
+
+    /// Restores key focus to the overlay panel after a floating modal window (e.g. Settings) closes.
+    func refocusIfVisible() {
+        guard isVisible, let panel else { return }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     /// Synchronous, animation-free teardown for crash-safe app quit & restart.
@@ -228,7 +241,6 @@ final class OverlayWindowController {
         p.acceptsMouseMovedEvents = true
 
         p.onOpenSettingsShortcut = { [weak self] in
-            self?.hide()
             self?.onOpenSettings?()
         }
 
@@ -286,11 +298,9 @@ final class OverlayWindowController {
                 self?.launch(app: app)
             },
             onOpenSettings: { [weak self] in
-                self?.hide()
                 self?.onOpenSettings?()
             },
             onOpenPermissionGuide: { [weak self] in
-                self?.hide()
                 self?.onOpenPermissionGuide?()
             },
             onRestartApp: { [weak self] in
@@ -307,57 +317,97 @@ final class OverlayWindowController {
         panel.contentView = hosting
     }
 
+    private var canNavigatePages: Bool {
+        LayoutStore.shared.config.browseStyle == .paged
+            && state.openFolderID == nil
+            && state.searchText.isEmpty
+            && state.creatingFolderApps == nil
+            && state.renamingFolder == nil
+            && state.renamingApp == nil
+            && state.uninstallingApp == nil
+            && state.uninstallPermissionErrorApp == nil
+    }
+
     func stepPage(delta: Int) {
-        guard LayoutStore.shared.config.browseStyle == .paged,
-              state.openFolderID == nil,
-              state.searchText.isEmpty,
-              state.creatingFolderApps == nil,
-              state.renamingFolder == nil,
-              state.renamingApp == nil,
-              state.uninstallingApp == nil,
-              state.uninstallPermissionErrorApp == nil else { return }
+        guard canNavigatePages else { return }
         let total = LayoutStore.shared.displayedPages().count
         guard total > 1 else { return }
         let next = min(max(0, state.currentPage + delta), total - 1)
         if next != state.currentPage {
-            withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) {
+            withAnimation(.spring(response: 0.32, dampingFraction: 1.0)) {
                 state.currentPage = next
+                state.liveScrollOffset = 0
             }
         }
     }
 
-    /// Strict 1-swipe = 1-page trackpad handler: completely ignores momentum/inertia events.
+    /// Native Launchpad-style 1:1 finger-tracking pager: smooth, zero-bounce, strictly max 1 page per swipe.
     private func handleHorizontalScrollEvent(_ event: NSEvent) {
-        // Never turn pages on momentum / inertia tail after fingers lift
+        guard canNavigatePages else { return }
+        let total = LayoutStore.shared.displayedPages().count
+        guard total > 1 else { return }
+
+        // Completely ignore momentum / inertia tail after fingers lift so it never skips pages
         if !event.momentumPhase.isEmpty {
             return
         }
 
+        let pageWidth: CGFloat = {
+            let screenW = panel?.frame.width ?? 1440
+            if LayoutStore.shared.config.displayMode == .window {
+                return min(980, max(680, screenW - 72))
+            }
+            return screenW
+        }()
+
         if event.phase == .began {
             scrollAccumulator = 0
             didSwipeInCurrentGesture = false
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                state.liveScrollOffset = 0
+            }
+            return
+        }
+
+        // Trackpad active gesture (.changed): 1:1 finger tracking
+        if event.phase == .changed {
+            guard abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) || abs(scrollAccumulator) > 6 else { return }
+            scrollAccumulator += event.scrollingDeltaX * 1.45
+
+            var offset = scrollAccumulator
+            if (state.currentPage == 0 && offset > 0) || (state.currentPage >= total - 1 && offset < 0) {
+                offset *= 0.24
+            }
+            let maxDrag = pageWidth * 0.92
+            offset = min(maxDrag, max(-maxDrag, offset))
+
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                state.liveScrollOffset = offset
+            }
             return
         }
 
         if event.phase == .ended || event.phase == .cancelled {
+            let threshold: CGFloat = max(65, pageWidth * 0.08)
+            var targetPage = state.currentPage
+            if event.phase == .ended {
+                if scrollAccumulator <= -threshold && state.currentPage < total - 1 {
+                    targetPage = state.currentPage + 1
+                } else if scrollAccumulator >= threshold && state.currentPage > 0 {
+                    targetPage = state.currentPage - 1
+                }
+            }
             scrollAccumulator = 0
             didSwipeInCurrentGesture = false
-            return
-        }
 
-        // Trackpad active gesture (.changed)
-        if event.phase == .changed {
-            guard !didSwipeInCurrentGesture else { return }
-            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return }
-            scrollAccumulator += event.scrollingDeltaX
-            if scrollAccumulator <= -45 {
-                didSwipeInCurrentGesture = true
-                scrollAccumulator = 0
-                stepPage(delta: 1)
-            } else if scrollAccumulator >= 45 {
-                didSwipeInCurrentGesture = true
-                scrollAccumulator = 0
-                stepPage(delta: -1)
+            // Critically damped (dampingFraction: 1.0) glide: silky smooth with zero eye-straining bounce
+            withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+                state.currentPage = targetPage
+                state.liveScrollOffset = 0
             }
             return
         }

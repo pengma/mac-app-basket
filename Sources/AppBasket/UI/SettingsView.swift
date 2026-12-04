@@ -72,7 +72,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 32)
+            .padding(.top, 12)
             .padding(.bottom, 8)
 
             Divider()
@@ -94,10 +94,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: 500, height: 520)
-        .background(
-            VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
-                .ignoresSafeArea()
-        )
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             vm.launchAtLogin = SMAppService.mainApp.status == .enabled
             permManager.refresh()
@@ -243,6 +240,9 @@ struct SettingsView: View {
                     ForEach(DisplayMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
+                }
+                .onChange(of: store.config.displayMode) { _, _ in
+                    OverlayWindowController.shared.syncPanelAppearance()
                 }
 
                 Picker(L10n.browseStyle, selection: $store.config.browseStyle) {

@@ -606,7 +606,7 @@ struct LaunchpadView: View {
         }
     }
 
-    // MARK: - Paged Grid
+    // MARK: - Paged Grid (Centered ZStack + 1:1 Finger-Tracking Smooth Glide)
 
     private func pagedGrid(displayedPages: [[GridEntry]], safePage: Int) -> some View {
         let colCount = store.config.gridDensity.columns
@@ -617,20 +617,27 @@ struct LaunchpadView: View {
 
         return GeometryReader { pagerGeo in
             let pageW = max(1, pagerGeo.size.width)
-            HStack(alignment: .top, spacing: 0) {
+            let pageH = max(1, pagerGeo.size.height)
+            ZStack(alignment: .top) {
                 ForEach(Array(displayedPages.enumerated()), id: \.offset) { pageIdx, pageEntries in
-                    LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
-                        ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
-                            makeTile(entry: entry, page: pageIdx, index: index)
+                    if abs(pageIdx - safePage) <= 1 {
+                        let pageOffset = CGFloat(pageIdx - safePage) * pageW + state.liveScrollOffset
+                        let normalizedDist = min(1.0, abs(pageOffset) / pageW)
+
+                        LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
+                            ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
+                                makeTile(entry: entry, page: pageIdx, index: index)
+                            }
                         }
+                        .padding(.horizontal, isWindowMode ? 28 : 88)
+                        .frame(maxWidth: isWindowMode ? .infinity : 1320)
+                        .frame(width: pageW, height: pageH, alignment: .top)
+                        .opacity(1.0 - normalizedDist * 0.35)
+                        .offset(x: pageOffset)
                     }
-                    .padding(.horizontal, isWindowMode ? 28 : 76)
-                    .frame(maxWidth: isWindowMode ? .infinity : 1320)
-                    .frame(width: pageW, alignment: .top)
                 }
             }
-            .offset(x: -CGFloat(safePage) * pageW)
-            .animation(.interactiveSpring(response: 0.36, dampingFraction: 0.86), value: safePage)
+            .frame(width: pageW, height: pageH, alignment: .top)
         }
         .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

@@ -89,13 +89,10 @@ struct PermissionGuideView: View {
             .padding(.top, 4)
         }
         .padding(.horizontal, 22)
-        .padding(.top, 38)
+        .padding(.top, 20)
         .padding(.bottom, 22)
         .frame(width: 540)
-        .background(
-            VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
-                .ignoresSafeArea()
-        )
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             permManager.startPolling()
         }
@@ -148,12 +145,13 @@ struct PermissionGuideView: View {
         }
         .padding(12)
         .background(
-            LiquidGlassSurface(
-                cornerRadius: 14,
-                style: .clear,
-                tintColor: nil,
-                isInteractive: false
-            )
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
         )
     }
 }

@@ -4,24 +4,13 @@ import ServiceManagement
 import UniformTypeIdentifiers
 
 @main
-struct AppBasketApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-
-    var body: some Scene {
-        Settings {
-            SettingsView(
-                store: LayoutStore.shared,
-                onOpenPermissionGuide: {
-                    appDelegate.openPermissionGuide()
-                },
-                onUpdateMenuBarIcon: {
-                    appDelegate.updateMenuBarIcon()
-                },
-                onRestartApp: {
-                    appDelegate.restartApp()
-                }
-            )
-        }
+struct AppBasketMain {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
     }
 }
 
@@ -55,6 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         overlay.onOpenPermissionGuide = { [weak self] in self?.openPermissionGuide() }
         overlay.onRestartApp = { [weak self] in self?.restartApp() }
         overlay.onQuitApp = { [weak self] in self?.quitApp() }
+        overlay.onVisibilityChanged = { [weak self] visible in
+            self?.syncFloatingWindowLevels(overlayVisible: visible)
+        }
 
         // Pre-warm first page app icons in background so first fullscreen open is instantaneous
         let firstPagePaths: [String] = store.displayedPages().first?.flatMap { entry -> [String] in
@@ -131,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         OverlayWindowController.shared.show()
-        return true
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -148,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         TrackpadGestureManager.shared.shutdown()
         GlobalHotkeyManager.shared.unregister()
         HotCornerManager.shared.stop()
+        DockRightClickManager.shared.onRightClickDockIcon = nil
         DockRightClickManager.shared.stop()
 
         settingsWindow?.orderOut(nil)
@@ -360,13 +353,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             )
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.settingsTitle
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
-            window.titlebarAppearsTransparent = true
+            window.styleMask = [.titled, .closable]
+            window.backgroundColor = .windowBackgroundColor
             window.isMovableByWindowBackground = true
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.center()
             window.isReleasedWhenClosed = false
+            window.delegate = self
             settingsWindow = window
         }
+        let aboveOverlay = OverlayWindowController.shared.isOverlayVisible
+        settingsWindow?.level = aboveOverlay ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .normal
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -384,21 +381,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             )
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.permissionsTitle
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
-            window.titlebarAppearsTransparent = true
+            window.styleMask = [.titled, .closable]
+            window.backgroundColor = .windowBackgroundColor
             window.isMovableByWindowBackground = true
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self
             permissionWindow = window
         }
+        let aboveOverlay = OverlayWindowController.shared.isOverlayVisible
+        permissionWindow?.level = aboveOverlay ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .normal
         permissionWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func syncFloatingWindowLevels(overlayVisible: Bool) {
+        let targetLevel: NSWindow.Level = overlayVisible
+            ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+            : .normal
+        if settingsWindow?.isVisible == true {
+            settingsWindow?.level = targetLevel
+        }
+        if permissionWindow?.isVisible == true {
+            permissionWindow?.level = targetLevel
+        }
+        if overlayVisible && AXIsProcessTrusted() {
+            DockRightClickManager.shared.start()
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
-        if let closed = notification.object as? NSWindow, closed == permissionWindow {
-            PermissionManager.shared.stopPolling()
+        if let closed = notification.object as? NSWindow {
+            if closed == permissionWindow {
+                PermissionManager.shared.stopPolling()
+            }
+            if closed == settingsWindow || closed == permissionWindow {
+                OverlayWindowController.shared.refocusIfVisible()
+            }
         }
     }
 
