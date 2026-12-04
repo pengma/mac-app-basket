@@ -6,8 +6,12 @@ final class OverlayState: ObservableObject {
     @Published var currentPage: Int = 0
     @Published var searchText: String = ""
     @Published var openFolderID: UUID? = nil
+    @Published var autoFocusFolderTitle: Bool = false
     @Published var isAppearing: Bool = false
     @Published var isJiggleMode: Bool = false
+    @Published var selectedAppPathsForFolder: [String] = []
+    @Published var creatingFolderApps: [AppItem]? = nil
+    @Published var renamingFolder: FolderItem? = nil
     @Published var renamingApp: AppItem? = nil
     @Published var uninstallingApp: AppItem? = nil
     @Published var uninstallPermissionErrorApp: AppItem? = nil
@@ -15,10 +19,22 @@ final class OverlayState: ObservableObject {
     func resetTransientState() {
         searchText = ""
         openFolderID = nil
+        autoFocusFolderTitle = false
         isJiggleMode = false
+        selectedAppPathsForFolder = []
+        creatingFolderApps = nil
+        renamingFolder = nil
         renamingApp = nil
         uninstallingApp = nil
         uninstallPermissionErrorApp = nil
+    }
+
+    func toggleSelectionForFolder(bundlePath: String) {
+        if let idx = selectedAppPathsForFolder.firstIndex(of: bundlePath) {
+            selectedAppPathsForFolder.remove(at: idx)
+        } else {
+            selectedAppPathsForFolder.append(bundlePath)
+        }
     }
 }
 
@@ -47,6 +63,8 @@ private final class LaunchpadPanel: NSPanel {
         let state = OverlayWindowController.shared.state
         let allowPageNav = state.searchText.isEmpty
             && state.renamingApp == nil
+            && state.renamingFolder == nil
+            && state.creatingFolderApps == nil
             && state.openFolderID == nil
             && state.uninstallingApp == nil
             && state.uninstallPermissionErrorApp == nil
@@ -179,15 +197,21 @@ final class OverlayWindowController {
                 self.state.uninstallPermissionErrorApp = nil
             } else if self.state.uninstallingApp != nil {
                 self.state.uninstallingApp = nil
+            } else if self.state.creatingFolderApps != nil {
+                self.state.creatingFolderApps = nil
+            } else if self.state.renamingFolder != nil {
+                self.state.renamingFolder = nil
             } else if self.state.renamingApp != nil {
                 self.state.renamingApp = nil
-            } else if self.state.isJiggleMode {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    self.state.isJiggleMode = false
-                }
             } else if self.state.openFolderID != nil {
                 withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
                     self.state.openFolderID = nil
+                    self.state.autoFocusFolderTitle = false
+                }
+            } else if self.state.isJiggleMode {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    self.state.isJiggleMode = false
+                    self.state.selectedAppPathsForFolder = []
                 }
             } else if !self.state.searchText.isEmpty {
                 self.state.searchText = ""
@@ -239,6 +263,8 @@ final class OverlayWindowController {
         guard LayoutStore.shared.config.browseStyle == .paged,
               state.openFolderID == nil,
               state.searchText.isEmpty,
+              state.creatingFolderApps == nil,
+              state.renamingFolder == nil,
               state.renamingApp == nil,
               state.uninstallingApp == nil,
               state.uninstallPermissionErrorApp == nil else { return }

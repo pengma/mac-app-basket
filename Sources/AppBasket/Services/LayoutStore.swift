@@ -468,7 +468,8 @@ final class LayoutStore: ObservableObject {
         moveEntry(id: id, toPage: destPage)
     }
 
-    func combineAppsIntoFolder(sourceAppID: String, targetEntryID: String) {
+    @discardableResult
+    func combineAppsIntoFolder(sourceAppID: String, targetEntryID: String) -> (folderID: UUID, isNew: Bool)? {
         if config.sortOption != .custom {
             pages = displayedPages()
             config.sortOption = .custom
@@ -476,8 +477,9 @@ final class LayoutStore: ObservableObject {
         guard sourceAppID != targetEntryID,
               let srcLoc = findLocation(ofEntryID: sourceAppID),
               case .app(let srcApp) = pages[srcLoc.page][srcLoc.index],
-              let dstLoc = findLocation(ofEntryID: targetEntryID) else { return }
+              let dstLoc = findLocation(ofEntryID: targetEntryID) else { return nil }
 
+        let result: (UUID, Bool)?
         switch pages[dstLoc.page][dstLoc.index] {
         case .app(let dstApp):
             let newFolder = FolderItem(name: L10n.newFolder, apps: [dstApp, srcApp])
@@ -485,6 +487,7 @@ final class LayoutStore: ObservableObject {
             if let freshSrc = findLocation(ofEntryID: sourceAppID) {
                 pages[freshSrc.page].remove(at: freshSrc.index)
             }
+            result = (newFolder.id, true)
         case .folder(var folder):
             if !folder.apps.contains(where: { $0.bundlePath == srcApp.bundlePath }) {
                 folder.apps.append(srcApp)
@@ -493,8 +496,79 @@ final class LayoutStore: ObservableObject {
                     pages[freshSrc.page].remove(at: freshSrc.index)
                 }
             }
+            result = (folder.id, false)
         }
         saveLayout()
+        return result
+    }
+
+    @discardableResult
+    func createFolder(name: String, apps: [AppItem]) -> UUID? {
+        if config.sortOption != .custom {
+            pages = displayedPages()
+            config.sortOption = .custom
+        }
+        var seen = Set<String>()
+        let uniqueApps = apps.filter { seen.insert($0.bundlePath).inserted }
+        guard !uniqueApps.isEmpty else { return nil }
+
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folderName = trimmed.isEmpty ? L10n.newFolder : trimmed
+        let newFolder = FolderItem(name: folderName, apps: uniqueApps)
+
+        let firstAnchor = findLocation(ofEntryID: "app:\(uniqueApps[0].bundlePath)")
+
+        let pathsToRemove = Set(uniqueApps.map { $0.bundlePath })
+        for pIdx in pages.indices {
+            var newPage: [GridEntry] = []
+            for entry in pages[pIdx] {
+                switch entry {
+                case .app(let app):
+                    if !pathsToRemove.contains(app.bundlePath) {
+                        newPage.append(.app(app))
+                    }
+                case .folder(var folder):
+                    folder.apps.removeAll { pathsToRemove.contains($0.bundlePath) }
+                    if folder.apps.count == 1 {
+                        newPage.append(.app(folder.apps[0]))
+                    } else if folder.apps.count > 1 {
+                        newPage.append(.folder(folder))
+                    }
+                }
+            }
+            pages[pIdx] = newPage
+        }
+
+        if let anchor = firstAnchor, anchor.page < pages.count {
+            let insertIdx = min(anchor.index, pages[anchor.page].count)
+            pages[anchor.page].insert(.folder(newFolder), at: insertIdx)
+            cascadeOverflow(from: anchor.page)
+        } else {
+            if pages.isEmpty { pages = [[]] }
+            pages[0].append(.folder(newFolder))
+            cascadeOverflow(from: 0)
+        }
+
+        saveLayout()
+        return newFolder.id
+    }
+
+    func app(withBundlePath path: String) -> AppItem? {
+        for page in pages {
+            for entry in page {
+                switch entry {
+                case .app(let app) where app.bundlePath == path:
+                    return app
+                case .folder(let folder):
+                    if let found = folder.apps.first(where: { $0.bundlePath == path }) {
+                        return found
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        return nil
     }
 
     func renameFolder(folderID: UUID, newName: String) {

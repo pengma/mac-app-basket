@@ -32,6 +32,7 @@ struct LaunchpadView: View {
     @StateObject private var dragState = LaunchpadDragState()
     @StateObject private var renameState = RenameDialogState()
     @FocusState private var isSearchFocused: Bool
+    @FocusState private var isModalTextFocused: Bool
 
     private var isWindowMode: Bool {
         store.config.displayMode == .window
@@ -49,6 +50,8 @@ struct LaunchpadView: View {
 
     private var hasActiveModal: Bool {
         state.openFolderID != nil
+            || state.creatingFolderApps != nil
+            || state.renamingFolder != nil
             || state.renamingApp != nil
             || state.uninstallingApp != nil
             || state.uninstallPermissionErrorApp != nil
@@ -65,7 +68,6 @@ struct LaunchpadView: View {
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
                 } else {
-                    // Transparent click-outside dismissal layer (keeps desktop bright & crisp like LaunchOS window mode)
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
@@ -112,6 +114,7 @@ struct LaunchpadView: View {
                         onClose: {
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                                 state.openFolderID = nil
+                                state.autoFocusFolderTitle = false
                             }
                         },
                         onDismissOverlay: onDismiss,
@@ -126,6 +129,20 @@ struct LaunchpadView: View {
                     )
                     .transition(.scale(scale: 0.88).combined(with: .opacity))
                     .zIndex(10)
+                }
+
+                // Create Custom Folder Modal (from long-press multi-select or context menu)
+                if let apps = state.creatingFolderApps {
+                    createFolderModal(for: apps)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .zIndex(18)
+                }
+
+                // Rename Folder Modal
+                if let folder = state.renamingFolder {
+                    renameFolderModal(for: folder)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .zIndex(19)
                 }
 
                 // Rename App Modal
@@ -161,19 +178,32 @@ struct LaunchpadView: View {
             state.uninstallPermissionErrorApp = nil
         } else if state.uninstallingApp != nil {
             state.uninstallingApp = nil
+        } else if state.creatingFolderApps != nil {
+            state.creatingFolderApps = nil
+        } else if state.renamingFolder != nil {
+            state.renamingFolder = nil
         } else if state.renamingApp != nil {
             state.renamingApp = nil
         } else if state.openFolderID != nil {
             withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
                 state.openFolderID = nil
+                state.autoFocusFolderTitle = false
             }
         } else if state.isJiggleMode {
             withAnimation(.easeOut(duration: 0.18)) {
                 state.isJiggleMode = false
+                state.selectedAppPathsForFolder = []
             }
         } else {
             onDismiss()
         }
+    }
+
+    private func openCreateFolderModalForSelection() {
+        let apps = state.selectedAppPathsForFolder.compactMap { store.app(withBundlePath: $0) }
+        guard !apps.isEmpty else { return }
+        renameState.text = L10n.newFolder
+        state.creatingFolderApps = apps
     }
 
     // MARK: - Fullscreen Layout
@@ -186,11 +216,31 @@ struct LaunchpadView: View {
             ZStack {
                 fullscreenSearchBar
                 if state.isJiggleMode {
-                    HStack {
+                    HStack(spacing: 10) {
                         Spacer()
+                        if state.selectedAppPathsForFolder.count >= 2 {
+                            Button {
+                                openCreateFolderModalForSelection()
+                            } label: {
+                                Label("\(L10n.mergeToFolder) (\(state.selectedAppPathsForFolder.count))", systemImage: "folder.badge.plus")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        LiquidGlassSurface(
+                                            cornerRadius: 16,
+                                            style: .regular,
+                                            tintColor: NSColor.systemGreen.withAlphaComponent(0.38),
+                                            isInteractive: true
+                                        )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
                         jiggleDoneButton
-                            .padding(.trailing, 56)
                     }
+                    .padding(.trailing, 56)
                 }
             }
             .padding(.top, 38)
@@ -252,16 +302,32 @@ struct LaunchpadView: View {
                 }
 
                 if state.isJiggleMode {
+                    if state.selectedAppPathsForFolder.count >= 2 {
+                        Button {
+                            openCreateFolderModalForSelection()
+                        } label: {
+                            Label("\(L10n.mergeToFolder) (\(state.selectedAppPathsForFolder.count))", systemImage: "folder.badge.plus")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(Color.green)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) {
                             state.isJiggleMode = false
+                            state.selectedAppPathsForFolder = []
                         }
                     } label: {
                         Text(L10n.done)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(.white)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 5)
                             .background(Color.accentColor)
                             .clipShape(Capsule())
                     }
@@ -316,6 +382,7 @@ struct LaunchpadView: View {
         Button {
             withAnimation(.easeOut(duration: 0.18)) {
                 state.isJiggleMode = false
+                state.selectedAppPathsForFolder = []
             }
         } label: {
             Text(L10n.done)
@@ -565,17 +632,37 @@ struct LaunchpadView: View {
     }
 
     private func makeTile(entry: GridEntry, page: Int?, index: Int) -> some View {
-        GridEntryTile(
+        let isSelectedForFolder: Bool = {
+            if case .app(let app) = entry {
+                return state.selectedAppPathsForFolder.contains(app.bundlePath)
+            }
+            return false
+        }()
+
+        let approxTileWidth = iconSize + (isWindowMode ? 32 : 44)
+
+        return GridEntryTile(
             entry: entry,
             store: store,
             currentPage: page,
             iconSize: iconSize,
             isWindowMode: isWindowMode,
             isJiggleMode: state.isJiggleMode,
+            isSelectedForFolder: isSelectedForFolder,
             jigglePhase: index % 2 == 0 ? 1.0 : -1.0,
             dropIntent: dragState.dropTargets[entry.id] ?? .none,
             onTap: {
-                if state.isJiggleMode { return }
+                if state.isJiggleMode {
+                    switch entry {
+                    case .app(let app):
+                        state.toggleSelectionForFolder(bundlePath: app.bundlePath)
+                    case .folder(let folder):
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            state.openFolderID = folder.id
+                        }
+                    }
+                    return
+                }
                 switch entry {
                 case .app(let app):
                     onLaunchApp(app)
@@ -588,12 +675,25 @@ struct LaunchpadView: View {
             onLongPress: {
                 withAnimation(.easeInOut(duration: 0.16)) {
                     state.isJiggleMode = true
+                    if case .app(let app) = entry {
+                        if !state.selectedAppPathsForFolder.contains(app.bundlePath) {
+                            state.selectedAppPathsForFolder.append(app.bundlePath)
+                        }
+                    }
                 }
             },
             onDismissOverlay: onDismiss,
             onRequestRename: { app in
                 renameState.text = store.displayName(for: app)
                 state.renamingApp = app
+            },
+            onRequestRenameFolder: { folder in
+                renameState.text = folder.name
+                state.renamingFolder = folder
+            },
+            onRequestCreateFolderWithApp: { app in
+                renameState.text = L10n.newFolder
+                state.creatingFolderApps = [app]
             },
             onRequestUninstall: { app in
                 state.uninstallingApp = app
@@ -607,8 +707,16 @@ struct LaunchpadView: View {
             of: [.text],
             delegate: GridEntryDropDelegate(
                 targetEntry: entry,
+                tileWidth: approxTileWidth,
                 dragState: dragState,
-                store: store
+                store: store,
+                onNewFolderCreated: { folderID in
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        state.selectedAppPathsForFolder = []
+                        state.autoFocusFolderTitle = true
+                        state.openFolderID = folderID
+                    }
+                }
             )
         )
     }
@@ -661,22 +769,33 @@ struct LaunchpadView: View {
                                 iconSize: iconSize,
                                 isWindowMode: isWindowMode,
                                 isJiggleMode: state.isJiggleMode,
+                                isSelectedForFolder: state.selectedAppPathsForFolder.contains(app.bundlePath),
                                 jigglePhase: idx % 2 == 0 ? 1.0 : -1.0,
                                 dropIntent: .none,
                                 onTap: {
-                                    if !state.isJiggleMode {
+                                    if state.isJiggleMode {
+                                        state.toggleSelectionForFolder(bundlePath: app.bundlePath)
+                                    } else {
                                         onLaunchApp(app)
                                     }
                                 },
                                 onLongPress: {
                                     withAnimation(.easeInOut(duration: 0.16)) {
                                         state.isJiggleMode = true
+                                        if !state.selectedAppPathsForFolder.contains(app.bundlePath) {
+                                            state.selectedAppPathsForFolder.append(app.bundlePath)
+                                        }
                                     }
                                 },
                                 onDismissOverlay: onDismiss,
                                 onRequestRename: { a in
                                     renameState.text = store.displayName(for: a)
                                     state.renamingApp = a
+                                },
+                                onRequestRenameFolder: { _ in },
+                                onRequestCreateFolderWithApp: { a in
+                                    renameState.text = L10n.newFolder
+                                    state.creatingFolderApps = [a]
                                 },
                                 onRequestUninstall: { a in
                                     state.uninstallingApp = a
@@ -721,7 +840,149 @@ struct LaunchpadView: View {
         )
     }
 
-    // MARK: - Rename Modal
+    // MARK: - Create Custom Folder Modal
+
+    private func createFolderModal(for apps: [AppItem]) -> some View {
+        VStack(spacing: 16) {
+            // Preview of apps being grouped
+            HStack(spacing: -8) {
+                ForEach(Array(apps.prefix(4))) { app in
+                    Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
+                        .resizable()
+                        .frame(width: 44, height: 44)
+                        .shadow(color: .black.opacity(0.28), radius: 4, y: 2)
+                }
+            }
+
+            Text(L10n.newFolder)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(.white)
+
+            TextField(L10n.folderNamePlaceholder, text: $renameState.text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .foregroundColor(.white)
+                .focused($isModalTextFocused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                        )
+                )
+                .onSubmit {
+                    confirmCreateFolder(apps: apps)
+                }
+
+            Text(L10n.createFolderHint)
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.68))
+                .multilineTextAlignment(.center)
+
+            HStack(spacing: 12) {
+                Spacer()
+                Button(L10n.cancel) {
+                    state.creatingFolderApps = nil
+                }
+                .buttonStyle(.bordered)
+
+                Button(L10n.confirm) {
+                    confirmCreateFolder(apps: apps)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        .frame(width: 360)
+        .background(
+            LiquidGlassSurface(
+                cornerRadius: 24,
+                style: .regular,
+                tintColor: NSColor.black.withAlphaComponent(0.30),
+                isInteractive: false
+            )
+            .shadow(color: .black.opacity(0.45), radius: 30, y: 12)
+        )
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                isModalTextFocused = true
+            }
+        }
+    }
+
+    private func confirmCreateFolder(apps: [AppItem]) {
+        store.createFolder(name: renameState.text, apps: apps)
+        state.creatingFolderApps = nil
+        state.selectedAppPathsForFolder = []
+        state.isJiggleMode = false
+    }
+
+    // MARK: - Rename Folder Modal
+
+    private func renameFolderModal(for folder: FolderItem) -> some View {
+        VStack(spacing: 16) {
+            FolderPreviewIcon(folder: folder, size: 58, isWindowMode: false)
+
+            Text(L10n.renameFolderTitle)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(.white)
+
+            TextField(L10n.folderNamePlaceholder, text: $renameState.text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .foregroundColor(.white)
+                .focused($isModalTextFocused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                        )
+                )
+                .onSubmit {
+                    store.renameFolder(folderID: folder.id, newName: renameState.text)
+                    state.renamingFolder = nil
+                }
+
+            HStack(spacing: 12) {
+                Spacer()
+                Button(L10n.cancel) {
+                    state.renamingFolder = nil
+                }
+                .buttonStyle(.bordered)
+
+                Button(L10n.save) {
+                    store.renameFolder(folderID: folder.id, newName: renameState.text)
+                    state.renamingFolder = nil
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        .frame(width: 360)
+        .background(
+            LiquidGlassSurface(
+                cornerRadius: 24,
+                style: .regular,
+                tintColor: NSColor.black.withAlphaComponent(0.30),
+                isInteractive: false
+            )
+            .shadow(color: .black.opacity(0.45), radius: 30, y: 12)
+        )
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                isModalTextFocused = true
+            }
+        }
+    }
+
+    // MARK: - Rename App Modal
 
     private func renameModal(for app: AppItem) -> some View {
         VStack(spacing: 16) {
@@ -737,6 +998,7 @@ struct LaunchpadView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .foregroundColor(.white)
+                .focused($isModalTextFocused)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(
@@ -791,6 +1053,11 @@ struct LaunchpadView: View {
             )
             .shadow(color: .black.opacity(0.45), radius: 30, y: 12)
         )
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                isModalTextFocused = true
+            }
+        }
     }
 
     // MARK: - Uninstall Confirmation Modal
@@ -940,12 +1207,15 @@ private struct GridEntryTile: View {
     let iconSize: CGFloat
     let isWindowMode: Bool
     let isJiggleMode: Bool
+    let isSelectedForFolder: Bool
     let jigglePhase: Double
     let dropIntent: DropIntent
     let onTap: () -> Void
     let onLongPress: () -> Void
     let onDismissOverlay: () -> Void
     let onRequestRename: (AppItem) -> Void
+    let onRequestRenameFolder: (FolderItem) -> Void
+    let onRequestCreateFolderWithApp: (AppItem) -> Void
     let onRequestUninstall: (AppItem) -> Void
 
     @StateObject private var visual = TileVisualState()
@@ -960,7 +1230,7 @@ private struct GridEntryTile: View {
     var body: some View {
         ZStack {
             VStack(spacing: isWindowMode ? 6 : 8) {
-                ZStack(alignment: .topTrailing) {
+                ZStack {
                     Group {
                         switch entry {
                         case .app(let app):
@@ -977,28 +1247,63 @@ private struct GridEntryTile: View {
                     .scaleEffect(dropIntent == .combineFolder ? 1.12 : (visual.isHovering && !isJiggleMode ? 1.05 : 1.0))
                     .overlay(
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke((isWindowMode ? Color.accentColor : Color.white).opacity(dropIntent == .combineFolder ? 0.85 : 0), lineWidth: 3)
+                            .stroke(
+                                dropIntent == .combineFolder
+                                    ? (isWindowMode ? Color.accentColor : Color.white).opacity(0.9)
+                                    : (isSelectedForFolder ? Color.accentColor : Color.clear),
+                                lineWidth: dropIntent == .combineFolder ? 3.2 : 2.5
+                            )
                             .padding(-4)
                     )
                     .animation(.easeOut(duration: 0.14), value: visual.isHovering)
                     .animation(.easeOut(duration: 0.14), value: dropIntent)
 
-                    if isJiggleMode && canUninstall, case .app(let app) = entry {
-                        Button {
-                            onRequestUninstall(app)
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.white.opacity(0.95))
-                                    .frame(width: 24, height: 24)
-                                    .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.black.opacity(0.8))
+                    // Top-left selection checkmark badge in jiggle mode (for easy folder merging)
+                    if isJiggleMode && isSelectedForFolder, case .app = entry {
+                        VStack {
+                            HStack {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 22, height: 22)
+                                        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                }
+                                .offset(x: -6, y: -6)
+                                Spacer()
                             }
+                            Spacer()
                         }
-                        .buttonStyle(.plain)
-                        .offset(x: 6, y: -6)
+                        .frame(width: iconSize, height: iconSize)
+                        .transition(.scale.combined(with: .opacity))
+                    }
+
+                    // Top-right uninstall X badge in jiggle mode
+                    if isJiggleMode && canUninstall, case .app(let app) = entry {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    onRequestUninstall(app)
+                                } label: {
+                                    ZStack {
+                                        Circle()
+                                            .fill(Color.white.opacity(0.95))
+                                            .frame(width: 24, height: 24)
+                                            .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(.black.opacity(0.8))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .offset(x: 6, y: -6)
+                            }
+                            Spacer()
+                        }
+                        .frame(width: iconSize, height: iconSize)
                         .transition(.scale.combined(with: .opacity))
                     }
                 }
@@ -1100,9 +1405,14 @@ private struct GridEntryTile: View {
                     store.moveEntry(id: entry.id, toPage: store.pages.count)
                 }
 
+                Divider()
+
+                Button("+ \(L10n.newFolderEllipsis)") {
+                    onRequestCreateFolderWithApp(app)
+                }
+
                 let folders = store.allFolders()
                 if !folders.isEmpty {
-                    Divider()
                     ForEach(folders) { folder in
                         Button(folder.name) {
                             store.moveApp(app, toFolder: folder.id)
@@ -1133,8 +1443,11 @@ private struct GridEntryTile: View {
             }
             .disabled(!AppActionService.isUninstallable(app))
 
-        case .folder:
+        case .folder(let folder):
             Button(L10n.open) { onTap() }
+            Button(L10n.rename) {
+                onRequestRenameFolder(folder)
+            }
             Divider()
             Menu(L10n.moveTo) {
                 ForEach(0..<store.pages.count, id: \.self) { pageIdx in
@@ -1211,15 +1524,18 @@ private struct FolderPreviewIcon: View {
 
 private struct GridEntryDropDelegate: DropDelegate {
     let targetEntry: GridEntry
+    let tileWidth: CGFloat
     let dragState: LaunchpadDragState
     let store: LayoutStore
+    let onNewFolderCreated: (UUID) -> Void
 
     private func computeIntent(location: CGPoint, sourceID: String) -> DropIntent {
         guard sourceID != targetEntry.id else { return .none }
         let isSourceApp = sourceID.hasPrefix("app:")
-        if isSourceApp && location.x > 32 && location.x < 96 {
+        let edgeMargin = max(18, tileWidth * 0.18)
+        if isSourceApp && location.x > edgeMargin && location.x < (tileWidth - edgeMargin) {
             return .combineFolder
-        } else if location.x <= 32 {
+        } else if location.x <= edgeMargin {
             return .insertBefore
         } else {
             return .insertAfter
@@ -1257,7 +1573,10 @@ private struct GridEntryDropDelegate: DropDelegate {
 
         switch intent {
         case .combineFolder:
-            store.combineAppsIntoFolder(sourceAppID: sourceID, targetEntryID: targetEntry.id)
+            if let outcome = store.combineAppsIntoFolder(sourceAppID: sourceID, targetEntryID: targetEntry.id),
+               outcome.isNew {
+                onNewFolderCreated(outcome.folderID)
+            }
         case .insertBefore:
             store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index)
         case .insertAfter:
@@ -1289,30 +1608,57 @@ private struct FolderModalView: View {
     let onRequestUninstall: (AppItem) -> Void
 
     @StateObject private var editState = FolderEditState()
+    @FocusState private var isTitleFocused: Bool
 
     var body: some View {
         VStack(spacing: 20) {
             if editState.isEditingTitle {
-                TextField(L10n.folderNamePlaceholder, text: $editState.folderName, onCommit: {
-                    store.renameFolder(folderID: folder.id, newName: editState.folderName)
-                    editState.isEditingTitle = false
-                })
-                .textFieldStyle(.plain)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundColor(.white)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.16)))
-                .frame(width: 280)
-            } else {
-                Text(folder.name)
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundColor(.white)
-                    .onTapGesture {
-                        editState.folderName = folder.name
-                        editState.isEditingTitle = true
+                HStack(spacing: 8) {
+                    TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .focused($isTitleFocused)
+                        .onSubmit {
+                            commitFolderName()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.white.opacity(0.18))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
+                                )
+                        )
+                        .frame(width: 260)
+
+                    Button(L10n.done) {
+                        commitFolderName()
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    editState.folderName = folder.name
+                    editState.isEditingTitle = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        isTitleFocused = true
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(folder.name)
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundColor(.white)
+                        Image(systemName: "pencil")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(.white.opacity(0.6))
+                    }
+                }
+                .buttonStyle(.plain)
             }
 
             ScrollView {
@@ -1447,13 +1793,25 @@ private struct FolderModalView: View {
             LiquidGlassSurface(
                 cornerRadius: 32,
                 style: .regular,
-                tintColor: NSColor.black.withAlphaComponent(0.26),
+                tintColor: NSColor.black.withAlphaComponent(0.30),
                 isInteractive: false
             )
             .shadow(color: .black.opacity(0.42), radius: 36, y: 14)
         )
         .onAppear {
             editState.folderName = folder.name
+            if state.autoFocusFolderTitle {
+                editState.isEditingTitle = true
+                state.autoFocusFolderTitle = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    isTitleFocused = true
+                }
+            }
         }
+    }
+
+    private func commitFolderName() {
+        store.renameFolder(folderID: folder.id, newName: editState.folderName)
+        editState.isEditingTitle = false
     }
 }

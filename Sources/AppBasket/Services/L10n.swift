@@ -31,7 +31,11 @@ enum L10n {
     static var save: String { t("保存", "Save") }
     static var utilitiesFolder: String { t("实用工具", "Utilities") }
     static var newFolder: String { t("新建文件夹", "New Folder") }
+    static var newFolderEllipsis: String { t("新建文件夹...", "New Folder...") }
     static var folderNamePlaceholder: String { t("文件夹名称", "Folder Name") }
+    static var renameFolderTitle: String { t("重命名文件夹", "Rename Folder") }
+    static var mergeToFolder: String { t("合并为文件夹", "Merge into Folder") }
+    static var createFolderHint: String { t("输入自定义文件夹名称后，所选应用将合并至该文件夹。", "Enter a custom folder name to group the selected apps.") }
 
     static var sortBy: String { t("排序方式", "Sort By") }
     static var sortCustom: String { t("自定义", "Custom") }
