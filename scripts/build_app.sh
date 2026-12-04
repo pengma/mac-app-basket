@@ -88,20 +88,23 @@ touch "$APP_BUNDLE"
 # Refresh LaunchServices registration if allowed (silently skipped in sandboxed shells)
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_BUNDLE" >/dev/null 2>&1 || true
 
-echo "🗜️ 5/5 Creating shareable package..."
-rm -f "$BUILD_DIR/$BIN_NAME.zip" "$BUILD_DIR/$BIN_NAME.dmg"
+echo "🗜️ 5/5 Creating DMG installer package..."
+DMG_PATH="$BUILD_DIR/$BIN_NAME.dmg"
+rm -f "$BUILD_DIR/$BIN_NAME.zip" "$DMG_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$BUILD_DIR/$BIN_NAME.zip"
 
 DMG_STAGING="$STAGING_ROOT/dmg_staging"
 mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
-if hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$BUILD_DIR/$BIN_NAME.dmg" >/dev/null 2>&1; then
-    echo "   DMG: $BUILD_DIR/$BIN_NAME.dmg"
+
+if hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH" >/dev/null 2>&1; then
+    echo "   ✅ Native DMG created via hdiutil"
 else
-    echo "   ℹ️ DMG skipped in sandboxed shell (run ./scripts/build_app.sh in Terminal for .dmg; $BIN_NAME.zip is ready!)"
+    python3 "$PROJECT_DIR/scripts/make_dmg.py" "$DMG_STAGING" "$DMG_PATH" "$DISPLAY_NAME"
 fi
 
 echo "✅ Done!"
+echo "   DMG: $DMG_PATH"
 echo "   App: $APP_BUNDLE"
 echo "   ZIP: $BUILD_DIR/$BIN_NAME.zip"
