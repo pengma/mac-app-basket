@@ -16,49 +16,101 @@ enum AppScanner {
     private static let excludedBundleIDs: Set<String> = [
         "com.appbasket.app",
         "com.pinchpad.app",
-        "com.apple.launchpad.launcher",
-        "com.apple.exposelauncher"
+        "com.apple.launchpad.launcher"
     ]
 
-    /// Standard macOS "Other" folder bundle identifiers (matching macOS Launchpad & LaunchOS).
-    private static let otherFolderBundleIDs: Set<String> = [
-        "com.apple.QuickTimePlayerX",
-        "com.apple.Automator",
-        "com.apple.FontBook",
+    /// Standard macOS "Utilities" folder bundle identifiers (LaunchOS Fig 1 + Voice Memos).
+    private static let utilitiesFolderBundleIDs: Set<String> = [
         "com.apple.VoiceMemos",
-        "com.apple.Stickies",
-        "com.apple.Image_Capture",
-        "com.apple.Dictionary",
+        "com.apple.Magnifier",
+        "com.apple.DigitalLoupe",
+        "com.apple.airport.airportutility",
         "com.apple.grapher",
-        "com.apple.shortcuts",
-        "com.apple.TextEdit",
+        "com.apple.ScreenSharing",
+        "com.apple.screenshot.launcher",
+        "com.apple.printcenter",
+        "com.apple.Console",
         "com.apple.DigitalColorMeter",
+        "com.apple.VoiceOverUtility",
+        "com.apple.ActivityMonitor",
+        "com.apple.DiskUtility",
+        "com.apple.SystemProfiler",
+        "com.apple.Terminal",
         "com.apple.ScriptEditor2",
-        "com.apple.backup.launcher",
+        "com.apple.ColorSyncUtility",
+        "com.apple.BluetoothFileExchange",
+        "com.apple.MigrateAssistant",
+        "com.apple.audio.AudioMIDISetup"
+    ]
+
+    private static let utilitiesFolderNames: Set<String> = [
+        "Voice Memos",
+        "语音备忘录",
+        "Magnifier",
+        "放大器",
+        "AirPort Utility",
+        "Grapher",
+        "Screen Sharing",
+        "Screenshot",
+        "Print Center",
+        "Console",
+        "Digital Color Meter",
+        "VoiceOver Utility",
+        "Activity Monitor",
+        "Disk Utility",
+        "System Information",
+        "Terminal",
+        "Script Editor",
+        "ColorSync Utility",
+        "Bluetooth File Exchange",
+        "Migration Assistant",
+        "Audio MIDI Setup"
+    ]
+
+    /// Standard macOS "Other" folder bundle identifiers (matching LaunchOS Fig 2, minus Voice Memos).
+    private static let otherFolderBundleIDs: Set<String> = [
+        "com.apple.Apps",
+        "com.apple.appcenter",
+        "com.apple.QuickTimePlayerX",
         "com.apple.Siri.launcher",
         "com.apple.siri.launcher",
-        "com.apple.DVDPlayer",
-        "com.apple.BluetoothFileExchange",
-        "com.apple.Preview",
-        "com.apple.PhotoBooth",
+        "com.apple.Siri",
+        "com.apple.Stickies",
+        "com.apple.Image_Capture",
+        "com.apple.weather",
+        "com.apple.FontBook",
+        "com.apple.shortcuts",
+        "com.apple.tips",
+        "com.apple.podcasts",
+        "com.apple.TextEdit",
+        "com.apple.backup.launcher",
         "com.apple.stocks",
-        "com.apple.weather"
+        "com.apple.Automator",
+        "com.apple.Dictionary",
+        "com.apple.exposelauncher",
+        "com.apple.Preview",
+        "com.apple.DVDPlayer"
     ]
 
     private static let otherFolderNames: Set<String> = [
+        "App",
+        "Apps",
         "QuickTime Player",
-        "Automator",
-        "Font Book",
-        "Voice Memos",
+        "Siri",
         "Stickies",
         "Image Capture",
-        "Dictionary",
-        "Grapher",
+        "Weather",
+        "Font Book",
         "Shortcuts",
+        "Tips",
+        "Podcasts",
         "TextEdit",
-        "Script Editor",
         "Time Machine",
-        "Siri"
+        "Stocks",
+        "Automator",
+        "Dictionary",
+        "Mission Control",
+        "Preview"
     ]
 
     private static let gameBundleIDs: Set<String> = [
@@ -145,6 +197,10 @@ enum AppScanner {
         var gameApps: [AppItem] = []
 
         for app in rawMain {
+            let isUtility = utilitiesFolderBundleIDs.contains(app.bundleIdentifier)
+                || utilitiesFolderNames.contains(app.englishName)
+                || utilitiesFolderNames.contains(app.name)
+
             let isGame = gameBundleIDs.contains(app.bundleIdentifier)
                 || (app.category?.hasPrefix("public.app-category.games") == true)
                 || app.englishName == "Chess"
@@ -153,7 +209,9 @@ enum AppScanner {
             let isOther = otherFolderBundleIDs.contains(app.bundleIdentifier)
                 || otherFolderNames.contains(app.englishName)
 
-            if isGame {
+            if isUtility {
+                utilityApps.append(app)
+            } else if isGame {
                 gameApps.append(app)
             } else if isOther {
                 otherApps.append(app)

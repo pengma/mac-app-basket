@@ -256,6 +256,7 @@ struct PinchPadConfig: Codable, Equatable {
     var hasShownPermissionGuide: Bool = false
     var hasInitializedLaunchAtLogin: Bool = false
     var hasMigratedDefaultFolders: Bool = false
+    var defaultFoldersVersion: Int = 0
 
     // LaunchOS-parity options (100% free)
     var sortOption: SortOption = .custom
@@ -288,6 +289,7 @@ struct PinchPadConfig: Codable, Equatable {
         hasShownPermissionGuide = try c.decodeIfPresent(Bool.self, forKey: .hasShownPermissionGuide) ?? false
         hasInitializedLaunchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .hasInitializedLaunchAtLogin) ?? false
         hasMigratedDefaultFolders = try c.decodeIfPresent(Bool.self, forKey: .hasMigratedDefaultFolders) ?? false
+        defaultFoldersVersion = try c.decodeIfPresent(Int.self, forKey: .defaultFoldersVersion) ?? 0
 
         sortOption = try c.decodeIfPresent(SortOption.self, forKey: .sortOption) ?? .custom
         displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .fullscreen

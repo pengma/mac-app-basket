@@ -19,12 +19,16 @@ final class PermissionManager: ObservableObject {
 
     func refresh() {
         let prevInput = hasInputMonitoring
+        let prevAX = hasAccessibility
         hasInputMonitoring = (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted)
         hasAccessibility = AXIsProcessTrusted()
         hasFullDiskAccess = Self.checkFullDiskAccess()
 
         if !prevInput && hasInputMonitoring {
             TrackpadGestureManager.shared.restart()
+        }
+        if !prevAX && hasAccessibility {
+            DockRightClickManager.shared.start()
         }
     }
 

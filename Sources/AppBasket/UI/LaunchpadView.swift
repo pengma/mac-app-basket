@@ -92,19 +92,20 @@ struct LaunchpadView: View {
                         windowContent
                             .frame(width: winW, height: winH)
                             .background(
-                                LiquidGlassSurface(
-                                    cornerRadius: 26,
-                                    style: .regular,
-                                    tintColor: nil,
-                                    isInteractive: false
-                                )
+                                ZStack {
+                                    VisualEffectView(
+                                        material: .popover,
+                                        blendingMode: .behindWindow
+                                    )
+                                    Color(nsColor: .windowBackgroundColor).opacity(0.64)
+                                }
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                                     .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
                             )
-                            .shadow(color: .black.opacity(0.24), radius: 36, y: 14)
+                            .shadow(color: .black.opacity(0.22), radius: 34, y: 14)
                     }
                 }
                 .scaleEffect(state.isAppearing ? 1.0 : (isWindowMode ? 0.96 : 1.04))
@@ -1631,8 +1632,9 @@ private struct FolderModalView: View {
             }
 
             ScrollView {
-                let columns = Array(repeating: GridItem(.fixed(118), spacing: 18), count: 4)
-                LazyVGrid(columns: columns, spacing: 22) {
+                let colCount = min(7, max(4, folder.apps.count))
+                let columns = Array(repeating: GridItem(.fixed(112), spacing: 16), count: colCount)
+                LazyVGrid(columns: columns, spacing: 24) {
                     ForEach(folder.apps) { app in
                         VStack(spacing: 8) {
                             ZStack(alignment: .topLeading) {
@@ -1752,22 +1754,28 @@ private struct FolderModalView: View {
                         }
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 24)
             }
-            .frame(maxHeight: 420)
-        }
-        .padding(.vertical, 28)
-        .padding(.horizontal, 36)
-        .frame(width: 600)
-        .background(
-            LiquidGlassSurface(
-                cornerRadius: 32,
-                style: .regular,
-                tintColor: NSColor.black.withAlphaComponent(0.30),
-                isInteractive: false
+            .frame(maxWidth: 960, maxHeight: 460)
+            .background(
+                ZStack {
+                    VisualEffectView(
+                        material: .hudWindow,
+                        blendingMode: .withinWindow,
+                        appearanceName: .vibrantDark
+                    )
+                    Color.black.opacity(0.18)
+                }
             )
-            .shadow(color: .black.opacity(0.42), radius: 36, y: 14)
-        )
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .stroke(Color.white.opacity(0.22), lineWidth: 0.9)
+            )
+            .shadow(color: .black.opacity(0.34), radius: 32, y: 12)
+        }
+        .padding(.horizontal, 40)
         .onAppear {
             editState.folderName = folder.name
             if state.autoFocusFolderTitle {

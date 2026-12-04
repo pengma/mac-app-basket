@@ -94,6 +94,10 @@ struct SettingsView: View {
             }
         }
         .frame(width: 500, height: 520)
+        .background(
+            VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
+                .ignoresSafeArea()
+        )
         .onAppear {
             vm.launchAtLogin = SMAppService.mainApp.status == .enabled
             permManager.refresh()
@@ -190,6 +194,9 @@ struct SettingsView: View {
                         Text(mode.title).tag(mode)
                     }
                 }
+                .onChange(of: store.config.dockMenuMode) { _, mode in
+                    DockRightClickManager.shared.isEnabled = (mode == .allApps)
+                }
             }
 
             if let statusMessage = vm.statusMessage {
@@ -199,6 +206,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     @ViewBuilder
@@ -257,6 +265,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - Apps Tab
@@ -317,6 +326,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - Advanced Tab
@@ -351,6 +361,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - About Tab

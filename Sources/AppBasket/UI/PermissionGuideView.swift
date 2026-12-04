@@ -90,6 +90,10 @@ struct PermissionGuideView: View {
         }
         .padding(22)
         .frame(width: 520)
+        .background(
+            VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
+                .ignoresSafeArea()
+        )
         .onAppear {
             permManager.startPolling()
         }

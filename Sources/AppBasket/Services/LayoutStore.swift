@@ -242,19 +242,22 @@ final class LayoutStore: ObservableObject {
     // MARK: - Load & Sync
 
     func loadOrInitializeLayout() {
+        let currentDefaultFoldersVersion = 2
         if let data = try? Data(contentsOf: layoutFileURL),
            let savedPages = try? JSONDecoder().decode([[GridEntry]].self, from: data),
            !savedPages.isEmpty {
             self.pages = savedPages
-            if !config.hasMigratedDefaultFolders {
+            if config.defaultFoldersVersion < currentDefaultFoldersVersion {
                 config.hasMigratedDefaultFolders = true
-                // Rebuild default folders (Utilities, Other, Games) once so existing flat layout shows folders cleanly
+                config.defaultFoldersVersion = currentDefaultFoldersVersion
+                // Rebuild default folders (Utilities + Voice Memos, Other, Games) cleanly
                 rescanApps(preserveLayout: false)
             } else {
                 rescanApps(preserveLayout: true)
             }
         } else {
             config.hasMigratedDefaultFolders = true
+            config.defaultFoldersVersion = currentDefaultFoldersVersion
             rescanApps(preserveLayout: false)
         }
     }

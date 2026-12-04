@@ -91,6 +91,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         cornerMgr.corner = store.config.hotCorner
 
+        // Configure Dock Right-Click Rich Icon Menu (shows crisp Retina icons in Dock right-click menu)
+        let dockMenuMgr = DockRightClickManager.shared
+        dockMenuMgr.isEnabled = (store.config.dockMenuMode == .allApps)
+        dockMenuMgr.onRightClickDockIcon = { [weak self] point in
+            self?.showRichDockMenu(at: point)
+        }
+        dockMenuMgr.start()
+
         // Check whether macOS launched us silently as a Login Item at boot
         let launchedAsLoginItem = isLaunchedAsLoginItem()
 
@@ -140,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         TrackpadGestureManager.shared.shutdown()
         GlobalHotkeyManager.shared.unregister()
         HotCornerManager.shared.stop()
+        DockRightClickManager.shared.stop()
 
         settingsWindow?.orderOut(nil)
         permissionWindow?.orderOut(nil)
@@ -155,7 +164,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let store = LayoutStore.shared
         guard store.config.dockMenuMode == .allApps else { return nil }
+        return buildAppsDockMenu(includeAppControls: false)
+    }
 
+    private func showRichDockMenu(at screenPoint: NSPoint) {
+        guard LayoutStore.shared.config.dockMenuMode == .allApps else { return }
+        let menu = buildAppsDockMenu(includeAppControls: true)
+        menu.popUp(positioning: nil, at: screenPoint, in: nil)
+    }
+
+    private func buildAppsDockMenu(includeAppControls: Bool) -> NSMenu {
+        let store = LayoutStore.shared
         let menu = NSMenu()
         let entries = store.pages
             .flatMap { $0 }
@@ -180,6 +199,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 folderItem.submenu = submenu
                 menu.addItem(folderItem)
             }
+        }
+
+        if includeAppControls {
+            menu.addItem(.separator())
+            let openItem = NSMenuItem(title: L10n.openAppBasket, action: #selector(openLaunchpad), keyEquivalent: "")
+            openItem.target = self
+            menu.addItem(openItem)
+
+            let settingsItem = NSMenuItem(title: L10n.settingsMenu, action: #selector(openSettings), keyEquivalent: "")
+            settingsItem.target = self
+            menu.addItem(settingsItem)
+
+            let quitItem = NSMenuItem(title: L10n.quitAppBasket, action: #selector(quitApp), keyEquivalent: "")
+            quitItem.target = self
+            menu.addItem(quitItem)
         }
 
         return menu
@@ -327,6 +361,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.settingsTitle
             window.styleMask = [.titled, .closable]
+            window.titlebarAppearsTransparent = true
+            window.isOpaque = false
+            window.backgroundColor = .clear
             window.center()
             window.isReleasedWhenClosed = false
             settingsWindow = window
@@ -349,6 +386,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.permissionsTitle
             window.styleMask = [.titled, .closable]
+            window.titlebarAppearsTransparent = true
+            window.isOpaque = false
+            window.backgroundColor = .clear
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self
