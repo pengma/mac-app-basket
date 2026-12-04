@@ -5,7 +5,7 @@ final class IconCache {
     private let cache = NSCache<NSString, NSImage>()
 
     private init() {
-        cache.countLimit = 400
+        cache.countLimit = 220
     }
 
     func icon(for path: String, size: CGFloat = 128) -> NSImage {

@@ -29,11 +29,13 @@ final class PermissionManager: ObservableObject {
     func startPolling() {
         stopPolling()
         refresh()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refresh()
             }
         }
+        timer.tolerance = 0.5
+        pollTimer = timer
     }
 
     func stopPolling() {

@@ -43,6 +43,7 @@ private final class LaunchpadPanel: NSPanel {
     var onPageDelta: ((Int) -> Void)?
     var onHorizontalScroll: ((CGFloat) -> Void)?
     var onOpenSettingsShortcut: (() -> Void)?
+    var onQuitShortcut: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -53,7 +54,7 @@ private final class LaunchpadPanel: NSPanel {
             return
         }
         if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers?.lowercased() == "q" {
-            NSApp.terminate(nil)
+            onQuitShortcut?()
             return
         }
         if event.keyCode == 53 { // Escape
@@ -127,7 +128,14 @@ final class OverlayWindowController {
         if panel == nil {
             createPanel(for: targetScreen)
         } else {
-            panel?.setFrame(targetScreen.frame, display: true)
+            panel?.setFrame(targetScreen.frame, display: false)
+        }
+
+        guard let panel else { return }
+
+        // Attach SwiftUI hierarchy only while visible -> 0% GPU / Liquid Glass overhead when idle
+        if panel.contentView == nil {
+            attachContentView(to: panel, size: targetScreen.frame.size)
         }
 
         state.resetTransientState()
@@ -136,7 +144,6 @@ final class OverlayWindowController {
             state.currentPage = maxPage
         }
 
-        guard let panel else { return }
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -167,9 +174,20 @@ final class OverlayWindowController {
             Task { @MainActor in
                 guard let self, !self.isVisible else { return }
                 self.panel?.orderOut(nil)
+                // Release GPU glass/blur layers & SwiftUI tree while hidden for ultra-low idle energy
+                self.panel?.contentView = nil
                 self.state.resetTransientState()
             }
         })
+    }
+
+    /// Synchronous, animation-free teardown for crash-safe app quit & restart.
+    func hideImmediately() {
+        isVisible = false
+        state.isAppearing = false
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        state.resetTransientState()
     }
 
     private func createPanel(for screen: NSScreen) {
@@ -189,6 +207,10 @@ final class OverlayWindowController {
         p.onOpenSettingsShortcut = { [weak self] in
             self?.hide()
             self?.onOpenSettings?()
+        }
+
+        p.onQuitShortcut = { [weak self] in
+            self?.onQuitApp?()
         }
 
         p.onEscape = { [weak self] in
@@ -228,6 +250,10 @@ final class OverlayWindowController {
             self?.handleHorizontalScroll(deltaX)
         }
 
+        self.panel = p
+    }
+
+    private func attachContentView(to panel: LaunchpadPanel, size: NSSize) {
         let rootView = LaunchpadView(
             store: LayoutStore.shared,
             state: state,
@@ -252,11 +278,9 @@ final class OverlayWindowController {
         )
 
         let hosting = NSHostingView(rootView: rootView)
-        hosting.frame = NSRect(origin: .zero, size: screen.frame.size)
+        hosting.frame = NSRect(origin: .zero, size: size)
         hosting.autoresizingMask = [.width, .height]
-        p.contentView = hosting
-
-        self.panel = p
+        panel.contentView = hosting
     }
 
     func stepPage(delta: Int) {

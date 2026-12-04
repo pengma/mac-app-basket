@@ -254,6 +254,7 @@ struct PinchPadConfig: Codable, Equatable {
     var hiddenBundlePaths: Set<String> = []
     var customNames: [String: String] = [:]
     var hasShownPermissionGuide: Bool = false
+    var hasInitializedLaunchAtLogin: Bool = false
 
     // LaunchOS-parity options (100% free)
     var sortOption: SortOption = .custom
@@ -284,6 +285,7 @@ struct PinchPadConfig: Codable, Equatable {
         hiddenBundlePaths = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenBundlePaths) ?? []
         customNames = try c.decodeIfPresent([String: String].self, forKey: .customNames) ?? [:]
         hasShownPermissionGuide = try c.decodeIfPresent(Bool.self, forKey: .hasShownPermissionGuide) ?? false
+        hasInitializedLaunchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .hasInitializedLaunchAtLogin) ?? false
 
         sortOption = try c.decodeIfPresent(SortOption.self, forKey: .sortOption) ?? .custom
         displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .fullscreen

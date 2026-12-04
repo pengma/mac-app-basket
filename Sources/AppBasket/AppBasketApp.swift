@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 import UniformTypeIdentifiers
 
 @main
@@ -14,16 +15,26 @@ struct AppBasketApp: App {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private var launchAtLoginMenuItem: NSMenuItem?
     private var settingsWindow: NSWindow?
     private var permissionWindow: NSWindow?
+    private var isTearingDown = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let store = LayoutStore.shared
 
         // Apply Dock visibility policy
         NSApp.setActivationPolicy(store.config.showDockIcon ? .regular : .accessory)
+
+        // Default: enable Launch at Login once on first run
+        if !store.config.hasInitializedLaunchAtLogin {
+            store.config.hasInitializedLaunchAtLogin = true
+            if SMAppService.mainApp.status != .enabled {
+                try? SMAppService.mainApp.register()
+            }
+        }
 
         setupMenuBar()
 
@@ -34,14 +45,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onRestartApp = { [weak self] in self?.restartApp() }
         overlay.onQuitApp = { [weak self] in self?.quitApp() }
 
-        // Configure Trackpad pinch gesture
+        // Configure Trackpad pinch gesture (automatically stays stopped if mode == .off)
         let gestureMgr = TrackpadGestureManager.shared
-        gestureMgr.gestureMode = store.config.trackpadGestureMode
         gestureMgr.sensitivity = store.config.pinchSensitivity
         gestureMgr.onPinchToggle = {
             OverlayWindowController.shared.toggle()
         }
-        gestureMgr.start()
+        gestureMgr.gestureMode = store.config.trackpadGestureMode
 
         // Configure Global Hotkey
         let hotkeyMgr = GlobalHotkeyManager.shared
@@ -57,14 +67,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         cornerMgr.corner = store.config.hotCorner
 
+        // Check whether macOS launched us silently as a Login Item at boot
+        let launchedAsLoginItem = isLaunchedAsLoginItem()
+
         // Automatically guide user on first launch if Input Monitoring isn't granted
         PermissionManager.shared.refresh()
         if !PermissionManager.shared.hasInputMonitoring && !store.config.hasShownPermissionGuide {
             store.config.hasShownPermissionGuide = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.openPermissionGuide()
+            if !launchedAsLoginItem {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.openPermissionGuide()
+                }
+            }
+        } else if !launchedAsLoginItem {
+            // When user clicks App Basket.app to launch it again, immediately show in last saved Fullscreen/Window mode
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                OverlayWindowController.shared.show()
             }
         }
+    }
+
+    private func isLaunchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else {
+            return false
+        }
+        if event.eventID == kAEOpenApplication,
+           let propData = event.paramDescriptor(forKeyword: keyAEPropData) {
+            return propData.enumCodeValue == keyAELaunchedAsLogInItem
+        }
+        return false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -73,9 +104,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        TrackpadGestureManager.shared.stop()
+        performCleanTeardown()
+    }
+
+    /// Cleanly restores all macOS system hooks (trackpad, hotkeys, hot corners, status bar) without crashes.
+    private func performCleanTeardown() {
+        guard !isTearingDown else { return }
+        isTearingDown = true
+
+        OverlayWindowController.shared.hideImmediately()
+        PermissionManager.shared.stopPolling()
+        TrackpadGestureManager.shared.shutdown()
         GlobalHotkeyManager.shared.unregister()
         HotCornerManager.shared.stop()
+
+        settingsWindow?.orderOut(nil)
+        permissionWindow?.orderOut(nil)
+
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
     }
 
     // MARK: - Dock Right-Click Menu (All Apps & Folders)
@@ -150,6 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
                 statusItem = nil
+                launchAtLoginMenuItem = nil
             }
             return
         }
@@ -165,9 +215,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(withTitle: L10n.openAppBasket, action: #selector(openLaunchpad), keyEquivalent: "")
         menu.addItem(withTitle: L10n.settingsMenu, action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: L10n.permissionsGuide, action: #selector(openPermissionGuide), keyEquivalent: "")
+        menu.addItem(.separator())
+
+        let loginItem = NSMenuItem(title: L10n.launchAtLogin, action: #selector(toggleLaunchAtLogin(_:)), keyEquivalent: "")
+        loginItem.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        menu.addItem(loginItem)
+        launchAtLoginMenuItem = loginItem
+
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.rescanApps, action: #selector(rescanApps), keyEquivalent: "r")
         menu.addItem(withTitle: L10n.restart, action: #selector(restartApp), keyEquivalent: "")
@@ -178,6 +236,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menuItem.target = self
         }
         item.menu = menu
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        launchAtLoginMenuItem?.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+    }
+
+    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
+        let currentlyEnabled = (SMAppService.mainApp.status == .enabled)
+        do {
+            if currentlyEnabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            // Registration requires the app bundle to be in /Applications on some macOS versions
+        }
+        sender.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
     }
 
     @objc private func openLaunchpad() {
@@ -238,10 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func restartApp() {
-        OverlayWindowController.shared.hide()
-        TrackpadGestureManager.shared.stop()
-        GlobalHotkeyManager.shared.unregister()
-        HotCornerManager.shared.stop()
+        performCleanTeardown()
 
         let pid = ProcessInfo.processInfo.processIdentifier
         let bundleURL = Bundle.main.bundleURL
@@ -263,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitApp() {
-        OverlayWindowController.shared.hide()
+        performCleanTeardown()
         NSApp.terminate(nil)
     }
 }

@@ -17,6 +17,7 @@ final class LayoutStore: ObservableObject {
 
     private var allScannedByPath: [String: AppItem] = [:]
     private var addedDateCache: [String: TimeInterval] = [:]
+    private var accessDateCache: [String: TimeInterval] = [:]
     let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -87,9 +88,12 @@ final class LayoutStore: ObservableObject {
         switch entry {
         case .app(let app):
             if let ts = config.lastLaunchedAt[app.bundlePath] { return ts }
+            if let cached = accessDateCache[app.bundlePath] { return cached }
             let url = URL(fileURLWithPath: app.bundlePath)
             let values = try? url.resourceValues(forKeys: [.contentAccessDateKey])
-            return values?.contentAccessDate?.timeIntervalSince1970 ?? 0
+            let ts = values?.contentAccessDate?.timeIntervalSince1970 ?? 0
+            accessDateCache[app.bundlePath] = ts
+            return ts
         case .folder(let folder):
             return folder.apps.map { config.lastLaunchedAt[$0.bundlePath] ?? 0 }.max() ?? 0
         }
@@ -250,6 +254,7 @@ final class LayoutStore: ObservableObject {
 
     func rescanApps(preserveLayout: Bool = true) {
         addedDateCache.removeAll()
+        accessDateCache.removeAll()
         let (mainApps, utilityApps) = AppScanner.scanAllApps()
         let allScanned = mainApps + utilityApps
         allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })

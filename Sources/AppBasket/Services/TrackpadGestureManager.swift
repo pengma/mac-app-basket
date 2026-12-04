@@ -46,7 +46,7 @@ private typealias MTUnregisterContactFrameCallbackFn = @convention(c) (UnsafeMut
 private typealias MTDeviceStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Void
 private typealias MTDeviceStopFn = @convention(c) (UnsafeMutableRawPointer) -> Void
 
-// Global C-callback trampoline
+// Global C-callback trampoline (zero-allocation fast path for 0–2 finger frames)
 private func multitouchFrameCallback(
     device: UnsafeMutableRawPointer?,
     data: UnsafeMutableRawPointer?,
@@ -54,22 +54,14 @@ private func multitouchFrameCallback(
     timestamp: Double,
     frame: Int32
 ) -> Int32 {
-    guard let data = data, numFingers > 0 else {
-        TrackpadGestureManager.shared.processTouches([], timestamp: timestamp)
+    let mgr = TrackpadGestureManager.shared
+    if numFingers < 3 || data == nil {
+        mgr.handleLowFingerFrame(count: Int(numFingers))
         return 0
     }
     let count = Int(numFingers)
-    let touchPtr = data.bindMemory(to: MTTouch.self, capacity: count)
-    var points: [(Float, Float)] = []
-    points.reserveCapacity(count)
-    for i in 0..<count {
-        let t = touchPtr[i]
-        // State 3 = touching/stationary, 4 = moving, 2 = starting
-        if t.state >= 2 && t.state <= 5 {
-            points.append((t.normalizedVector.position.x, t.normalizedVector.position.y))
-        }
-    }
-    TrackpadGestureManager.shared.processTouches(points, timestamp: timestamp)
+    let touchPtr = data!.bindMemory(to: MTTouch.self, capacity: count)
+    mgr.processRawTouches(touchPtr, count: count)
     return 0
 }
 
@@ -79,6 +71,7 @@ final class TrackpadGestureManager {
     private let lock = NSLock()
     private var _gestureMode: TrackpadGestureMode = .fourOrFiveFingerPinch
     private var _sensitivity: Double = 0.72
+    private var _isShuttingDown: Bool = false
 
     var gestureMode: TrackpadGestureMode {
         get {
@@ -92,7 +85,15 @@ final class TrackpadGestureManager {
             maxSpread = 0
             minSpread = 999
             gestureTriggeredInCurrentTouch = false
+            needsReset = false
             lock.unlock()
+
+            // Zero-power: completely stop hardware multitouch stream when gesture is Off
+            if newValue == .off {
+                stop()
+            } else {
+                start()
+            }
         }
     }
 
@@ -125,6 +126,7 @@ final class TrackpadGestureManager {
     private var maxSpread: Float = 0
     private var minSpread: Float = 999
     private var gestureTriggeredInCurrentTouch = false
+    private var needsReset = false
     private var lastTriggerTime: TimeInterval = 0
     private var wakeObserver: NSObjectProtocol?
 
@@ -135,12 +137,13 @@ final class TrackpadGestureManager {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.restart()
+            guard let self, self.gestureMode != .off else { return }
+            self.restart()
         }
     }
 
     deinit {
-        stop()
+        shutdown()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -171,7 +174,11 @@ final class TrackpadGestureManager {
     }
 
     func start() {
-        guard !isRunning else { return }
+        lock.lock()
+        let shouldStart = !isRunning && !_isShuttingDown && _gestureMode != .off
+        lock.unlock()
+        guard shouldStart else { return }
+
         guard let createList = fnDeviceCreateList,
               let register = fnRegisterCallback,
               let deviceStart = fnDeviceStart,
@@ -189,18 +196,40 @@ final class TrackpadGestureManager {
                 startedDevices.append(dev)
             }
         }
+        lock.lock()
         devices = startedDevices
         isRunning = !devices.isEmpty
+        lock.unlock()
     }
 
     func stop() {
-        guard isRunning else { return }
-        for dev in devices {
+        lock.lock()
+        guard isRunning else {
+            lock.unlock()
+            return
+        }
+        let activeDevices = devices
+        devices.removeAll()
+        isRunning = false
+        maxSpread = 0
+        minSpread = 999
+        gestureTriggeredInCurrentTouch = false
+        needsReset = false
+        lock.unlock()
+
+        for dev in activeDevices {
             fnUnregisterCallback?(dev, multitouchFrameCallback)
             fnDeviceStop?(dev)
         }
-        devices.removeAll()
-        isRunning = false
+    }
+
+    /// Safe teardown used on app quit/restart so no callbacks fire during termination.
+    func shutdown() {
+        lock.lock()
+        _isShuttingDown = true
+        onPinchToggle = nil
+        lock.unlock()
+        stop()
     }
 
     func restart() {
@@ -210,17 +239,51 @@ final class TrackpadGestureManager {
         }
     }
 
-    fileprivate func processTouches(_ points: [(Float, Float)], timestamp: Double) {
+    /// Ultra-low-power fast path for 0–2 finger frames (normal cursor/scroll use).
+    fileprivate func handleLowFingerFrame(count: Int) {
+        guard count < 2 else { return }
+        // Lock only if a prior multi-finger gesture actually dirtied state
         lock.lock()
-        defer { lock.unlock() }
-
-        let mode = _gestureMode
-        guard mode != .off else { return }
-
-        if points.count < 2 {
+        if needsReset {
             maxSpread = 0
             minSpread = 999
             gestureTriggeredInCurrentTouch = false
+            needsReset = false
+        }
+        lock.unlock()
+    }
+
+    /// Zero-allocation stack computation directly over C touch buffer.
+    fileprivate func processRawTouches(_ touchPtr: UnsafePointer<MTTouch>, count: Int) {
+        lock.lock()
+        if _isShuttingDown || _gestureMode == .off {
+            lock.unlock()
+            return
+        }
+        let mode = _gestureMode
+        let sens = _sensitivity
+
+        // First pass: count active touches and compute centroid without heap allocations
+        var activeCount = 0
+        var cx: Float = 0
+        var cy: Float = 0
+        for i in 0..<count {
+            let t = touchPtr[i]
+            if t.state >= 2 && t.state <= 5 {
+                activeCount += 1
+                cx += t.normalizedVector.position.x
+                cy += t.normalizedVector.position.y
+            }
+        }
+
+        if activeCount < 2 {
+            if needsReset {
+                maxSpread = 0
+                minSpread = 999
+                gestureTriggeredInCurrentTouch = false
+                needsReset = false
+            }
+            lock.unlock()
             return
         }
 
@@ -229,11 +292,11 @@ final class TrackpadGestureManager {
         case .off:
             matchesFingerCount = false
         case .threeFingerPinch:
-            matchesFingerCount = (points.count == 3)
+            matchesFingerCount = (activeCount == 3)
         case .fourOrFiveFingerPinch:
-            matchesFingerCount = (points.count >= 4)
+            matchesFingerCount = (activeCount >= 4)
         case .fiveFingerPinch:
-            matchesFingerCount = (points.count >= 5)
+            matchesFingerCount = (activeCount >= 5)
         }
 
         if !matchesFingerCount {
@@ -241,34 +304,35 @@ final class TrackpadGestureManager {
                 maxSpread = 0
                 minSpread = 999
             }
+            lock.unlock()
             return
         }
 
+        needsReset = true
+
         if gestureTriggeredInCurrentTouch {
+            lock.unlock()
             return
         }
 
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastTriggerTime < 0.65 {
+            lock.unlock()
             return
         }
 
-        // Compute centroid and average distance
-        var cx: Float = 0
-        var cy: Float = 0
-        for p in points {
-            cx += p.0
-            cy += p.1
-        }
-        let n = Float(points.count)
+        let n = Float(activeCount)
         cx /= n
         cy /= n
 
         var totalDist: Float = 0
-        for p in points {
-            let dx = p.0 - cx
-            let dy = p.1 - cy
-            totalDist += sqrtf(dx * dx + dy * dy)
+        for i in 0..<count {
+            let t = touchPtr[i]
+            if t.state >= 2 && t.state <= 5 {
+                let dx = t.normalizedVector.position.x - cx
+                let dy = t.normalizedVector.position.y - cy
+                totalDist += sqrtf(dx * dx + dy * dy)
+            }
         }
         let avgSpread = totalDist / n
 
@@ -279,17 +343,22 @@ final class TrackpadGestureManager {
             minSpread = avgSpread
         }
 
-        // Higher sensitivity -> smaller pinch delta needed (ratio closer to 0.82)
-        // Lower sensitivity -> larger pinch delta needed (ratio closer to 0.62)
-        let clampedSens = Float(min(max(_sensitivity, 0.2), 1.0))
+        let clampedSens = Float(min(max(sens, 0.2), 1.0))
         let shrinkThresholdRatio: Float = 0.62 + clampedSens * 0.20
         let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.095 : 0.11
 
-        if maxSpread > minStartSpread && avgSpread < maxSpread * shrinkThresholdRatio {
+        let shouldTrigger = (maxSpread > minStartSpread && avgSpread < maxSpread * shrinkThresholdRatio)
+        var callback: (() -> Void)?
+        if shouldTrigger {
             gestureTriggeredInCurrentTouch = true
             lastTriggerTime = now
-            DispatchQueue.main.async { [weak self] in
-                self?.onPinchToggle?()
+            callback = onPinchToggle
+        }
+        lock.unlock()
+
+        if let callback {
+            DispatchQueue.main.async {
+                callback()
             }
         }
     }
