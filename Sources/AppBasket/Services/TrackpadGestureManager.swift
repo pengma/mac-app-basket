@@ -115,6 +115,8 @@ final class TrackpadGestureManager {
     private var frameworkHandle: UnsafeMutableRawPointer?
     private var devices: [UnsafeMutableRawPointer] = []
     private var isRunning = false
+    private var eventTap: CFMachPort?
+    private var eventTapSource: CFRunLoopSource?
 
     private var fnDeviceCreateList: MTDeviceCreateListFn?
     private var fnRegisterCallback: MTRegisterContactFrameCallbackFn?
@@ -127,6 +129,8 @@ final class TrackpadGestureManager {
     private var minSpread: Float = 999
     private var gestureTriggeredInCurrentTouch = false
     private var needsReset = false
+    private var isTrackingMatchingPinch = false
+    private var suppressSystemGestureUntil: TimeInterval = 0
     private var lastTriggerTime: TimeInterval = 0
     private var wakeObserver: NSObjectProtocol?
 
@@ -200,6 +204,83 @@ final class TrackpadGestureManager {
         devices = startedDevices
         isRunning = !devices.isEmpty
         lock.unlock()
+
+        installEventTapIfNeeded()
+    }
+
+    /// Re-attempts installing the runtime gesture suppression tap (e.g., after user grants Accessibility permission).
+    func ensureEventTapStarted() {
+        lock.lock()
+        let active = isRunning && !_isShuttingDown && _gestureMode != .off
+        lock.unlock()
+        if active {
+            installEventTapIfNeeded()
+        }
+    }
+
+    private func installEventTapIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.eventTap == nil else { return }
+            // Intercept macOS WindowServer gesture events (29 = NSEvent.EventType.gesture, 30 = magnify)
+            // strictly while tracking a matching 4/5-finger pinch so macOS's native Apps/Launchpad never opens.
+            let mask: CGEventMask = (1 << 29) | (1 << 30)
+            let callback: CGEventTapCallBack = { _, type, event, _ in
+                let mgr = TrackpadGestureManager.shared
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let tap = mgr.eventTap {
+                        CGEvent.tapEnable(tap: tap, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+                if mgr.shouldSuppressSystemPinchGesture() {
+                    return nil
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
+            guard let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: callback,
+                userInfo: nil
+            ) else {
+                return
+            }
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            self.eventTap = tap
+            self.eventTapSource = source
+        }
+    }
+
+    private func removeEventTap() {
+        let teardown = { [weak self] in
+            guard let self else { return }
+            if let tap = self.eventTap {
+                CGEvent.tapEnable(tap: tap, enable: false)
+                CFMachPortInvalidate(tap)
+            }
+            if let source = self.eventTapSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            }
+            self.eventTap = nil
+            self.eventTapSource = nil
+        }
+        if Thread.isMainThread {
+            teardown()
+        } else {
+            DispatchQueue.main.async(execute: teardown)
+        }
+    }
+
+    fileprivate func shouldSuppressSystemPinchGesture() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !_isShuttingDown, _gestureMode != .off else { return false }
+        return isTrackingMatchingPinch || (ProcessInfo.processInfo.systemUptime < suppressSystemGestureUntil)
     }
 
     func stop() {
@@ -215,12 +296,15 @@ final class TrackpadGestureManager {
         minSpread = 999
         gestureTriggeredInCurrentTouch = false
         needsReset = false
+        isTrackingMatchingPinch = false
+        suppressSystemGestureUntil = 0
         lock.unlock()
 
         for dev in activeDevices {
             fnUnregisterCallback?(dev, multitouchFrameCallback)
             fnDeviceStop?(dev)
         }
+        removeEventTap()
     }
 
     /// Safe teardown used on app quit/restart so no callbacks fire during termination.
@@ -228,6 +312,8 @@ final class TrackpadGestureManager {
         lock.lock()
         _isShuttingDown = true
         onPinchToggle = nil
+        isTrackingMatchingPinch = false
+        suppressSystemGestureUntil = 0
         lock.unlock()
         stop()
     }
@@ -244,11 +330,12 @@ final class TrackpadGestureManager {
         guard count < 2 else { return }
         // Lock only if a prior multi-finger gesture actually dirtied state
         lock.lock()
-        if needsReset {
+        if needsReset || isTrackingMatchingPinch {
             maxSpread = 0
             minSpread = 999
             gestureTriggeredInCurrentTouch = false
             needsReset = false
+            isTrackingMatchingPinch = false
         }
         lock.unlock()
     }
@@ -277,11 +364,12 @@ final class TrackpadGestureManager {
         }
 
         if activeCount < 2 {
-            if needsReset {
+            if needsReset || isTrackingMatchingPinch {
                 maxSpread = 0
                 minSpread = 999
                 gestureTriggeredInCurrentTouch = false
                 needsReset = false
+                isTrackingMatchingPinch = false
             }
             lock.unlock()
             return
@@ -300,6 +388,7 @@ final class TrackpadGestureManager {
         }
 
         if !matchesFingerCount {
+            isTrackingMatchingPinch = false
             if !gestureTriggeredInCurrentTouch {
                 maxSpread = 0
                 minSpread = 999
@@ -309,6 +398,10 @@ final class TrackpadGestureManager {
         }
 
         needsReset = true
+        // Suppress macOS's native 4/5-finger Apps/Launchpad pinch while matching fingers are down
+        if activeCount >= 4 {
+            isTrackingMatchingPinch = true
+        }
 
         if gestureTriggeredInCurrentTouch {
             lock.unlock()
@@ -352,6 +445,7 @@ final class TrackpadGestureManager {
         if shouldTrigger {
             gestureTriggeredInCurrentTouch = true
             lastTriggerTime = now
+            suppressSystemGestureUntil = now + 0.70
             callback = onPinchToggle
         }
         lock.unlock()

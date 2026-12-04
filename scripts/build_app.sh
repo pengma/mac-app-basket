@@ -8,6 +8,7 @@ BIN_NAME="AppBasket"
 DISPLAY_NAME="App Basket"
 BUNDLE_ID="com.appbasket.app"
 VERSION="1.0.0"
+BUILD_NUMBER="$(date +%Y%m%d%H%M)"
 BUILD_DIR="$PROJECT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$DISPLAY_NAME.app"
 
@@ -66,7 +67,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD_NUMBER</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

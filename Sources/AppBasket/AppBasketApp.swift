@@ -28,6 +28,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Apply Dock visibility policy
         NSApp.setActivationPolicy(store.config.showDockIcon ? .regular : .accessory)
 
+        // Refresh LaunchServices registration for our own bundle in background so macOS Apps/Spotlight indexes upgrades promptly
+        let bundlePath = Bundle.main.bundlePath
+        if bundlePath.hasSuffix(".app") {
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+                proc.arguments = ["-f", bundlePath]
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                try? proc.run()
+            }
+        }
+
         // Default: enable Launch at Login once on first run
         if !store.config.hasInitializedLaunchAtLogin {
             store.config.hasInitializedLaunchAtLogin = true
@@ -129,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func applicationDidBecomeActive(_ notification: Notification) {
         if AXIsProcessTrusted() {
             DockRightClickManager.shared.start()
+            TrackpadGestureManager.shared.ensureEventTapStarted()
         }
     }
 
@@ -177,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let menu = NSMenu()
         let entries = store.pages
             .flatMap { $0 }
-            .sorted { store.displayName(for: $0).localizedStandardCompare(store.displayName(for: $1)) == .orderedAscending }
+            .sorted { PinyinSort.isAscending(store.displayName(for: $0), store.displayName(for: $1)) }
 
         let folderIcon = rasterizedMenuIcon(from: NSWorkspace.shared.icon(for: .folder))
 
@@ -190,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 folderItem.image = folderIcon
                 let submenu = NSMenu(title: folder.name)
                 let sortedApps = folder.apps.sorted {
-                    store.displayName(for: $0).localizedStandardCompare(store.displayName(for: $1)) == .orderedAscending
+                    PinyinSort.isAscending(store.displayName(for: $0), store.displayName(for: $1))
                 }
                 for app in sortedApps {
                     submenu.addItem(makeAppMenuItem(for: app))

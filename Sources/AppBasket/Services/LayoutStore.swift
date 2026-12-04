@@ -114,9 +114,9 @@ final class LayoutStore: ObservableObject {
         case .custom:
             return flat
         case .nameAsc:
-            return flat.sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending }
+            return flat.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
         case .nameDesc:
-            return flat.sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedDescending }
+            return flat.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
         case .dateAddedDesc:
             return flat.sorted { addedTimestamp(for: $0) > addedTimestamp(for: $1) }
         case .dateAddedAsc:
@@ -129,13 +129,13 @@ final class LayoutStore: ObservableObject {
             return flat.sorted {
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
                 if c0 != c1 { return c0 > c1 }
-                return displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .mostUsedAsc:
             return flat.sorted {
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
                 if c0 != c1 { return c0 < c1 }
-                return displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         }
     }
@@ -246,13 +246,31 @@ final class LayoutStore: ObservableObject {
            let savedPages = try? JSONDecoder().decode([[GridEntry]].self, from: data),
            !savedPages.isEmpty {
             self.pages = savedPages
-            // Always preserve user's existing layout & folders across DMG upgrades
+            // Preserve all user folders, custom names, hidden apps & settings across DMG upgrades
             rescanApps(preserveLayout: true)
+            // One-time non-destructive A-Z Pinyin sort migration while keeping every folder & setting intact
+            if config.defaultFoldersVersion < 3 {
+                config.defaultFoldersVersion = 3
+                sortExistingLayoutByPinyinAZ()
+            }
         } else {
             config.hasMigratedDefaultFolders = true
-            config.defaultFoldersVersion = 2
+            config.defaultFoldersVersion = 3
             rescanApps(preserveLayout: false)
         }
+    }
+
+    private func sortExistingLayoutByPinyinAZ() {
+        let flat: [GridEntry] = pages.flatMap { $0 }.map { entry in
+            switch entry {
+            case .app: return entry
+            case .folder(var folder):
+                folder.apps.sort { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
+                return .folder(folder)
+            }
+        }.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
+        pages = chunk(flat, capacity: config.gridDensity.pageCapacity)
+        saveLayout()
     }
 
     func rescanApps(preserveLayout: Bool = true) {
@@ -271,11 +289,8 @@ final class LayoutStore: ObservableObject {
         let visibleByPath = Dictionary(uniqueKeysWithValues: visibleAll.map { ($0.bundlePath, $0) })
 
         if !preserveLayout || pages.isEmpty {
-            // Put Apple system apps first, then Utilities/Other/Games folders, then third-party apps (matching LaunchOS Fig 10)
-            let appleMain = visibleMain.filter { $0.bundlePath.hasPrefix("/System/") || $0.bundleIdentifier.hasPrefix("com.apple.") }
-            let thirdPartyMain = visibleMain.filter { !($0.bundlePath.hasPrefix("/System/") || $0.bundleIdentifier.hasPrefix("com.apple.")) }
-
-            var entries: [GridEntry] = appleMain.map { .app($0) }
+            // Default unified A-Z sort (English + Chinese Pinyin initials A-Z)
+            var entries: [GridEntry] = visibleMain.map { .app($0) }
             if !visibleUtilities.isEmpty {
                 entries.append(.folder(FolderItem(name: L10n.utilitiesFolder, apps: visibleUtilities)))
             }
@@ -285,7 +300,7 @@ final class LayoutStore: ObservableObject {
             if !visibleGames.isEmpty {
                 entries.append(.folder(FolderItem(name: L10n.gamesFolder, apps: visibleGames)))
             }
-            entries.append(contentsOf: thirdPartyMain.map { .app($0) })
+            entries.sort { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
 
             pages = chunk(entries, capacity: config.gridDensity.pageCapacity)
             saveLayout()

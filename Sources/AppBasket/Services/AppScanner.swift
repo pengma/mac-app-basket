@@ -220,10 +220,10 @@ enum AppScanner {
             }
         }
 
-        mainApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        utilityApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        otherApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        gameApps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        mainApps.sort { PinyinSort.isAscending($0.name, $1.name) }
+        utilityApps.sort { PinyinSort.isAscending($0.name, $1.name) }
+        otherApps.sort { PinyinSort.isAscending($0.name, $1.name) }
+        gameApps.sort { PinyinSort.isAscending($0.name, $1.name) }
 
         return ScannedAppsResult(
             mainApps: mainApps,

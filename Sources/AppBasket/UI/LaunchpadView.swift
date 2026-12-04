@@ -635,7 +635,9 @@ struct LaunchpadView: View {
                         .padding(.horizontal, isWindowMode ? 28 : 88)
                         .frame(maxWidth: isWindowMode ? .infinity : 1320)
                         .frame(width: pageW, height: pageH, alignment: .top)
-                        .opacity(1.0 - normalizedDist * 0.35)
+                        .compositingGroup()
+                        .scaleEffect(1.0 - normalizedDist * 0.025, anchor: .center)
+                        .opacity(1.0 - normalizedDist * 0.22)
                         .offset(x: pageOffset)
                     }
                 }
@@ -1687,9 +1689,8 @@ private struct FolderModalView: View {
             }
 
             ScrollView {
-                let colCount = min(7, max(4, folder.apps.count))
-                let columns = Array(repeating: GridItem(.fixed(112), spacing: 16), count: colCount)
-                LazyVGrid(columns: columns, spacing: 24) {
+                let columns = Array(repeating: GridItem(.flexible(minimum: 100, maximum: 124), spacing: 16), count: 7)
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
                     ForEach(folder.apps) { app in
                         VStack(spacing: 8) {
                             ZStack(alignment: .topLeading) {

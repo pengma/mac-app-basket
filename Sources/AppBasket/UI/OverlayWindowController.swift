@@ -112,7 +112,8 @@ final class OverlayWindowController {
 
     private var panel: LaunchpadPanel?
     private var scrollAccumulator: CGFloat = 0
-    private var lastScrollDeltaX: CGFloat = 0
+    private var smoothedVelocityX: CGFloat = 0
+    private var lastSwipeEventTime: TimeInterval = 0
     private var isTrackingHorizontalSwipe = false
     private var lastDiscreteSwipeTime: TimeInterval = 0
     private var isVisible = false
@@ -340,14 +341,22 @@ final class OverlayWindowController {
         guard total > 1 else { return }
         let next = min(max(0, state.currentPage + delta), total - 1)
         if next != state.currentPage {
-            withAnimation(.spring(response: 0.32, dampingFraction: 1.0)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.94)) {
                 state.currentPage = next
                 state.liveScrollOffset = 0
             }
         }
     }
 
-    /// Native Launchpad-style 1:1 finger-tracking pager with velocity flick detection: silky smooth, zero bounce, never sticks.
+    /// Smooth Apple-style asymptotic rubber-band curve for boundary overscroll.
+    private func rubberBand(_ offset: CGFloat, limit: CGFloat) -> CGFloat {
+        let absVal = abs(offset)
+        let sign: CGFloat = offset >= 0 ? 1.0 : -1.0
+        let c: CGFloat = 0.55
+        return sign * (absVal * c * limit) / (limit + c * absVal)
+    }
+
+    /// Native Launchpad-style 1:1 finger-tracking pager with EMA velocity projection and fluid rubber-banding.
     private func handleHorizontalScrollEvent(_ event: NSEvent) {
         guard canNavigatePages else { return }
         let total = LayoutStore.shared.displayedPages().count
@@ -368,7 +377,8 @@ final class OverlayWindowController {
 
         if event.phase == .mayBegin || event.phase == .began {
             scrollAccumulator = 0
-            lastScrollDeltaX = 0
+            smoothedVelocityX = 0
+            lastSwipeEventTime = ProcessInfo.processInfo.systemUptime
             isTrackingHorizontalSwipe = false
             var noAnim = Transaction()
             noAnim.disablesAnimations = true
@@ -378,28 +388,31 @@ final class OverlayWindowController {
             return
         }
 
-        // Trackpad active gesture (.changed): 1:1 finger tracking
+        // Trackpad active gesture (.changed): 1:1 silky finger tracking
         if event.phase == .changed {
             let dx = event.scrollingDeltaX
             let dy = event.scrollingDeltaY
             if !isTrackingHorizontalSwipe {
-                if abs(dx) >= abs(dy) && abs(dx) > 0.2 {
+                if abs(dx) >= abs(dy) && abs(dx) > 0.15 {
                     isTrackingHorizontalSwipe = true
                 } else {
                     return
                 }
             }
-            if abs(dx) > 0.05 {
-                lastScrollDeltaX = dx
-            }
-            scrollAccumulator += dx * 1.6
+            let now = ProcessInfo.processInfo.systemUptime
+            let dt = max(0.004, now - lastSwipeEventTime)
+            lastSwipeEventTime = now
+            let instantVel = dx / CGFloat(dt) // pts/sec
+            smoothedVelocityX = smoothedVelocityX * 0.58 + instantVel * 0.42
+            scrollAccumulator += dx * 1.45
 
             var offset = scrollAccumulator
             if (state.currentPage == 0 && offset > 0) || (state.currentPage >= total - 1 && offset < 0) {
-                offset *= 0.24
+                offset = rubberBand(offset, limit: pageWidth * 0.24)
+            } else {
+                let maxDrag = pageWidth * 0.94
+                offset = min(maxDrag, max(-maxDrag, offset))
             }
-            let maxDrag = pageWidth * 0.92
-            offset = min(maxDrag, max(-maxDrag, offset))
 
             var noAnim = Transaction()
             noAnim.disablesAnimations = true
@@ -410,24 +423,30 @@ final class OverlayWindowController {
         }
 
         if event.phase == .ended || event.phase == .cancelled {
-            let distanceThreshold: CGFloat = max(48, pageWidth * 0.055)
-            let isQuickLeftFlick = (scrollAccumulator <= -16 && lastScrollDeltaX <= -3.5)
-            let isQuickRightFlick = (scrollAccumulator >= 16 && lastScrollDeltaX >= 3.5)
+            let now = ProcessInfo.processInfo.systemUptime
+            let stalePause = (now - lastSwipeEventTime) > 0.12
+            let effectiveVel: CGFloat = stalePause ? 0 : smoothedVelocityX
+            let projectedOffset = scrollAccumulator + effectiveVel * 0.14
+            let distanceThreshold: CGFloat = max(56, pageWidth * 0.08)
+            let isQuickLeftFlick = (scrollAccumulator <= -14 && effectiveVel <= -240)
+            let isQuickRightFlick = (scrollAccumulator >= 14 && effectiveVel >= 240)
 
             var targetPage = state.currentPage
             if event.phase == .ended && isTrackingHorizontalSwipe {
-                if (scrollAccumulator <= -distanceThreshold || isQuickLeftFlick) && state.currentPage < total - 1 {
+                if (projectedOffset <= -distanceThreshold || isQuickLeftFlick) && state.currentPage < total - 1 {
                     targetPage = state.currentPage + 1
-                } else if (scrollAccumulator >= distanceThreshold || isQuickRightFlick) && state.currentPage > 0 {
+                } else if (projectedOffset >= distanceThreshold || isQuickRightFlick) && state.currentPage > 0 {
                     targetPage = state.currentPage - 1
                 }
             }
+            let speedFactor = min(1.0, abs(effectiveVel) / 1600.0)
+            let glideResponse = 0.36 - Double(speedFactor) * 0.09 // Faster flick -> snappier glide, slow drag -> silky settle
+
             scrollAccumulator = 0
-            lastScrollDeltaX = 0
+            smoothedVelocityX = 0
             isTrackingHorizontalSwipe = false
 
-            // Critically damped (dampingFraction: 1.0) glide: crisp, natural, zero bounce
-            withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
+            withAnimation(.spring(response: glideResponse, dampingFraction: 0.96)) {
                 state.currentPage = targetPage
                 state.liveScrollOffset = 0
             }
