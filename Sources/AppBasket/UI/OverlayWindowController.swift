@@ -105,6 +105,7 @@ final class OverlayWindowController {
     private var didSwipeInCurrentGesture = false
     private var lastDiscreteSwipeTime: TimeInterval = 0
     private var isVisible = false
+    private var showGeneration: Int = 0
 
     private init() {}
 
@@ -147,19 +148,34 @@ final class OverlayWindowController {
             state.currentPage = maxPage
         }
 
+        showGeneration &+= 1
+        let gen = showGeneration
+
+        // Commit the expanded outer-edge initial frame before showing the panel
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            state.isAppearing = false
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         isVisible = true
 
-        state.isAppearing = false
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
+            ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.90)) {
-            state.isAppearing = true
+
+        // Trigger the inward convergence spring on the next frame so SwiftUI never coalesces false -> true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+            guard let self, self.isVisible, self.showGeneration == gen else { return }
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+                self.state.isAppearing = true
+            }
         }
     }
 
@@ -170,12 +186,13 @@ final class OverlayWindowController {
 
     func hide() {
         guard isVisible, let panel else { return }
+        showGeneration &+= 1
         isVisible = false
-        withAnimation(.easeOut(duration: 0.14)) {
+        withAnimation(.easeIn(duration: 0.20)) {
             state.isAppearing = false
         }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.15
+            ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in

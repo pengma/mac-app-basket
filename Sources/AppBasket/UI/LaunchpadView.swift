@@ -69,6 +69,9 @@ struct LaunchpadView: View {
                 if !isWindowMode {
                     WallpaperBackdropView()
                         .ignoresSafeArea()
+                        .scaleEffect(state.isAppearing ? 1.0 : 1.06)
+                        .opacity(state.isAppearing ? 1.0 : 0.0)
+                        .animation(.easeOut(duration: 0.36), value: state.isAppearing)
                         .onTapGesture { handleBackdropTap() }
                 } else {
                     Color.black.opacity(0.001)
@@ -100,10 +103,10 @@ struct LaunchpadView: View {
                                     .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
                             )
                             .shadow(color: .black.opacity(0.22), radius: 34, y: 14)
+                            .scaleEffect(state.isAppearing ? 1.0 : 1.09)
+                            .opacity(state.isAppearing ? 1.0 : 0.0)
                     }
                 }
-                .scaleEffect(state.isAppearing ? 1.0 : (isWindowMode ? 0.96 : 1.04))
-                .opacity(state.isAppearing ? 1.0 : 0.0)
                 .blur(radius: hasActiveModal ? 10 : 0)
                 .allowsHitTesting(!hasActiveModal)
 
@@ -257,6 +260,9 @@ struct LaunchpadView: View {
             }
             .padding(.top, 38)
             .padding(.bottom, 24)
+            .offset(y: state.isAppearing ? 0 : -28)
+            .scaleEffect(state.isAppearing ? 1.0 : 1.08)
+            .opacity(state.isAppearing ? 1.0 : 0.0)
 
             if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchResultsGrid
@@ -271,6 +277,8 @@ struct LaunchpadView: View {
             if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
                 pageIndicator(pageCount: displayedPages.count, activePage: safePage)
                     .padding(.bottom, 28)
+                    .offset(y: state.isAppearing ? 0 : 24)
+                    .opacity(state.isAppearing ? 1.0 : 0.0)
             } else {
                 Spacer().frame(height: 24)
             }
@@ -350,6 +358,8 @@ struct LaunchpadView: View {
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
+            .offset(y: state.isAppearing ? 0 : -14)
+            .opacity(state.isAppearing ? 1.0 : 0.0)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.09))
@@ -384,6 +394,8 @@ struct LaunchpadView: View {
                     }
                 }
                 .padding(.bottom, 16)
+                .offset(y: state.isAppearing ? 0 : 12)
+                .opacity(state.isAppearing ? 1.0 : 0.0)
             } else {
                 Spacer().frame(height: 14)
             }
@@ -657,6 +669,23 @@ struct LaunchpadView: View {
 
         let approxTileWidth = iconSize + (isWindowMode ? 32 : 44)
 
+        // Radial inward convergence vector from the four edges toward grid center
+        let colCount = max(1, store.config.gridDensity.columns)
+        let rowCount = max(1, store.config.gridDensity.rows)
+        let col = index % colCount
+        let row = min(index / colCount, rowCount - 1)
+        let centerCol = CGFloat(colCount - 1) / 2.0
+        let centerRow = CGFloat(rowCount - 1) / 2.0
+        let nx = CGFloat(col) - centerCol
+        let ny = CGFloat(row) - centerRow
+        let radialDist = hypot(nx, ny)
+        let spreadX: CGFloat = isWindowMode ? 30 : 62
+        let spreadY: CGFloat = isWindowMode ? 26 : 56
+        let initialScale: CGFloat = isWindowMode
+            ? (1.16 + min(0.08, radialDist * 0.02))
+            : (1.24 + min(0.14, radialDist * 0.035))
+        let entryDelay = state.isAppearing ? Double(radialDist) * 0.010 : 0.0
+
         return GridEntryTile(
             entry: entry,
             store: store,
@@ -714,6 +743,18 @@ struct LaunchpadView: View {
             onRequestUninstall: { app in
                 state.uninstallingApp = app
             }
+        )
+        .scaleEffect(state.isAppearing ? 1.0 : initialScale)
+        .offset(
+            x: state.isAppearing ? 0 : nx * spreadX,
+            y: state.isAppearing ? 0 : ny * spreadY
+        )
+        .opacity(state.isAppearing ? 1.0 : 0.0)
+        .animation(
+            state.isAppearing
+                ? .spring(response: 0.44, dampingFraction: 0.84).delay(entryDelay)
+                : .easeIn(duration: 0.18),
+            value: state.isAppearing
         )
         .onDrag {
             self.dragState.draggedEntryID = entry.id
