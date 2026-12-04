@@ -254,6 +254,13 @@ struct LaunchpadView: View {
         }
     }
 
+    private func handleGridEmptySpaceTap() {
+        dragState.endDrag()
+        if hasActiveModal || state.isJiggleMode || !isWindowMode {
+            handleBackdropTap()
+        }
+    }
+
     private func openCreateFolderModalForSelection() {
         let apps = state.selectedAppPathsForFolder.compactMap { store.app(withBundlePath: $0) }
         guard !apps.isEmpty else { return }
@@ -322,6 +329,11 @@ struct LaunchpadView: View {
                 Spacer().frame(height: 24)
             }
         }
+        .background(
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { handleBackdropTap() }
+        )
     }
 
     // MARK: - Floating Window Layout (LaunchOS-style)
@@ -439,6 +451,15 @@ struct LaunchpadView: View {
                 Spacer().frame(height: 14)
             }
         }
+        .background(
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if state.isJiggleMode || hasActiveModal {
+                        handleBackdropTap()
+                    }
+                }
+        )
     }
 
     private var jiggleDoneButton: some View {
@@ -559,10 +580,7 @@ struct LaunchpadView: View {
             Menu(L10n.displayMode) {
                 ForEach(DisplayMode.allCases) { mode in
                     Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            store.config.displayMode = mode
-                            OverlayWindowController.shared.syncPanelAppearance()
-                        }
+                        OverlayWindowController.shared.switchDisplayMode(to: mode)
                     } label: {
                         if store.config.displayMode == mode {
                             Label(mode.title, systemImage: "checkmark")
@@ -700,16 +718,24 @@ struct LaunchpadView: View {
                             baseOffset: CGFloat(pageIdx - safePage) * pageW,
                             pageWidth: pageW
                         ) {
-                            LazyVGrid(columns: columns, spacing: rowSpacing) {
-                                ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
-                                    makeTile(entry: entry, page: pageIdx, index: index)
+                            ZStack(alignment: isWindowMode ? .top : .center) {
+                                Color.clear
+                                    .frame(width: pageW, height: pageH)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        handleGridEmptySpaceTap()
+                                    }
+
+                                LazyVGrid(columns: columns, spacing: rowSpacing) {
+                                    ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
+                                        makeTile(entry: entry, page: pageIdx, index: index)
+                                    }
                                 }
+                                .padding(.horizontal, isWindowMode ? 28 : 72)
+                                .frame(maxWidth: gridMaxWidth)
+                                .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
                             }
-                            .padding(.horizontal, isWindowMode ? 28 : 72)
-                            .frame(maxWidth: gridMaxWidth)
-                            .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
                             .frame(width: pageW, height: pageH, alignment: isWindowMode ? .top : .center)
-                            .contentShape(Rectangle())
                             .onDrop(
                                 of: [.text],
                                 delegate: PageBackgroundDropDelegate(
@@ -755,14 +781,23 @@ struct LaunchpadView: View {
         )
 
         return ScrollView {
-            LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
-                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    makeTile(entry: entry, page: nil, index: index)
+            ZStack(alignment: .top) {
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: 520)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        handleGridEmptySpaceTap()
+                    }
+
+                LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                        makeTile(entry: entry, page: nil, index: index)
+                    }
                 }
+                .padding(.horizontal, isWindowMode ? 28 : 72)
+                .padding(.vertical, 12)
+                .frame(maxWidth: isWindowMode ? .infinity : 1280)
             }
-            .padding(.horizontal, isWindowMode ? 28 : 72)
-            .padding(.vertical, 12)
-            .frame(maxWidth: isWindowMode ? .infinity : 1280)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

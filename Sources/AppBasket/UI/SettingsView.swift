@@ -236,13 +236,13 @@ struct SettingsView: View {
     private var appearanceTab: some View {
         Form {
             Section(L10n.sectionGridAppearance) {
-                Picker(L10n.displayMode, selection: $store.config.displayMode) {
+                Picker(L10n.displayMode, selection: Binding(
+                    get: { store.config.displayMode },
+                    set: { OverlayWindowController.shared.switchDisplayMode(to: $0) }
+                )) {
                     ForEach(DisplayMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
-                }
-                .onChange(of: store.config.displayMode) { _, _ in
-                    OverlayWindowController.shared.syncPanelAppearance()
                 }
 
                 Picker(L10n.browseStyle, selection: $store.config.browseStyle) {

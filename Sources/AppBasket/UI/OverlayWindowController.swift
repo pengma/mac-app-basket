@@ -288,6 +288,45 @@ final class OverlayWindowController {
         adjustLevelForScreenshotUI()
     }
 
+    /// Switches between Fullscreen and Window modes with a silky radial inward-convergence animation
+    /// when transitioning from Window -> Fullscreen.
+    func switchDisplayMode(to mode: DisplayMode) {
+        guard LayoutStore.shared.config.displayMode != mode else { return }
+        guard isVisible, let panel else {
+            LayoutStore.shared.config.displayMode = mode
+            syncPanelAppearance()
+            return
+        }
+
+        if mode == .fullscreen {
+            showGeneration &+= 1
+            let gen = showGeneration
+
+            // Mount fullscreen in its outer-edge expanded state without animation
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                LayoutStore.shared.config.displayMode = .fullscreen
+                syncPanelAppearance()
+                state.isAppearing = false
+            }
+            panel.contentView?.layoutSubtreeIfNeeded()
+
+            // Trigger smooth radial inward-convergence spring on the next frame
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                guard let self, self.isVisible, self.showGeneration == gen else { return }
+                withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+                    self.state.isAppearing = true
+                }
+            }
+        } else {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                LayoutStore.shared.config.displayMode = .window
+                syncPanelAppearance()
+            }
+        }
+    }
+
     func hide() {
         guard isVisible, let panel else { return }
         showGeneration &+= 1

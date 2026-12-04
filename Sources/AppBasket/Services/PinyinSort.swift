@@ -37,8 +37,12 @@ enum PinyinSort {
         case calendar       // Row 1, slot 1
         case clock          // Row 1, slot 2
         case notes          // Row 1, slot 3
+        case maps           // Row 1, slot 4
         case calculator     // Row 1, second-to-last (cols - 2)
         case photos         // Row 1, last (cols - 1)
+        case phone          // Row 2, slot 0 (cols + 0)
+        case mail           // Row 2, slot 1 (cols + 1)
+        case safari         // Row 2, slot 2 (cols + 2)
         case utilities      // Row 5, slot 0
         case other          // Row 5, slot 1
         case games          // Row 5, slot 2
@@ -70,11 +74,23 @@ enum PinyinSort {
             if bid == "com.apple.notes" || en == "notes" || name == "备忘录" {
                 return .notes
             }
+            if bid == "com.apple.maps" || en == "maps" || name == "地图" {
+                return .maps
+            }
             if bid == "com.apple.calculator" || en == "calculator" || name == "计算器" {
                 return .calculator
             }
             if bid == "com.apple.photos" || en == "photos" || name == "照片" {
                 return .photos
+            }
+            if bid == "com.apple.phone" || bid == "com.apple.mobilephone" || en == "phone" || name == "电话" {
+                return .phone
+            }
+            if bid == "com.apple.mail" || en == "mail" || name == "邮件" {
+                return .mail
+            }
+            if bid == "com.apple.safari" || en == "safari" || name == "safari" || name == "safari 浏览器" || name == "safari浏览器" {
+                return .safari
             }
             if bid == "com.apple.systempreferences" || en == "system settings" || en == "system preferences" || name == "系统设置" || name == "系统偏好设置" {
                 return .systemSettings

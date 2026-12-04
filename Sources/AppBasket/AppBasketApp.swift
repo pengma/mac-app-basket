@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         overlay.onRestartApp = { [weak self] in self?.restartApp() }
         overlay.onQuitApp = { [weak self] in self?.quitApp() }
         overlay.onVisibilityChanged = { [weak self] visible in
+            TrackpadGestureManager.shared.setOverlayVisible(visible)
             self?.syncFloatingWindowLevels(overlayVisible: visible)
         }
 
@@ -87,11 +88,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
 
-        // Configure Trackpad pinch gesture (automatically stays stopped if mode == .off)
+        // Configure Trackpad pinch gesture (pinch-in opens Fullscreen, pinch-out exits Fullscreen or Window)
         let gestureMgr = TrackpadGestureManager.shared
         gestureMgr.sensitivity = store.config.pinchSensitivity
-        gestureMgr.onPinchToggle = {
-            OverlayWindowController.shared.toggle()
+        gestureMgr.onPinchIn = {
+            let overlay = OverlayWindowController.shared
+            if !overlay.isOverlayVisible {
+                if LayoutStore.shared.config.displayMode != .fullscreen {
+                    LayoutStore.shared.config.displayMode = .fullscreen
+                }
+                overlay.show()
+            } else if LayoutStore.shared.config.displayMode != .fullscreen {
+                overlay.switchDisplayMode(to: .fullscreen)
+            }
+        }
+        gestureMgr.onPinchOut = {
+            let overlay = OverlayWindowController.shared
+            if overlay.isOverlayVisible {
+                overlay.hide()
+            }
         }
         gestureMgr.gestureMode = store.config.trackpadGestureMode
 
@@ -251,9 +266,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func buildAppsDockMenu(includeAppControls: Bool) -> NSMenu {
         let store = LayoutStore.shared
         let menu = NSMenu()
-        let entries = store.pages
-            .flatMap { $0 }
-            .sorted { PinyinSort.isAscending(store.displayName(for: $0), store.displayName(for: $1)) }
+        // Follow the exact top-to-bottom, left-to-right order shown in Fullscreen & Window modes
+        let entries = store.displayedFlatEntries()
 
         for entry in entries {
             switch entry {
@@ -263,10 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 let folderItem = NSMenuItem(title: folder.name, action: nil, keyEquivalent: "")
                 folderItem.image = folderMenuIcon
                 let submenu = NSMenu(title: folder.name)
-                let sortedApps = folder.apps.sorted {
-                    PinyinSort.isAscending(store.displayName(for: $0), store.displayName(for: $1))
-                }
-                for app in sortedApps {
+                for app in folder.apps {
                     submenu.addItem(makeAppMenuItem(for: app))
                 }
                 folderItem.submenu = submenu

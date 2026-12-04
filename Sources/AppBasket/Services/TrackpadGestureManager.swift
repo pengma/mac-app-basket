@@ -110,7 +110,16 @@ final class TrackpadGestureManager {
         }
     }
 
-    var onPinchToggle: (() -> Void)?
+    var onPinchIn: (() -> Void)?
+    var onPinchOut: (() -> Void)?
+
+    private var _isOverlayVisible: Bool = false
+
+    func setOverlayVisible(_ visible: Bool) {
+        lock.lock()
+        _isOverlayVisible = visible
+        lock.unlock()
+    }
 
     private var frameworkHandle: UnsafeMutableRawPointer?
     private var devices: [UnsafeMutableRawPointer] = []
@@ -312,7 +321,9 @@ final class TrackpadGestureManager {
     func shutdown() {
         lock.lock()
         _isShuttingDown = true
-        onPinchToggle = nil
+        onPinchIn = nil
+        onPinchOut = nil
+        _isOverlayVisible = false
         isTrackingMatchingPinch = false
         suppressSystemGestureUntil = 0
         lock.unlock()
@@ -399,21 +410,7 @@ final class TrackpadGestureManager {
         }
 
         needsReset = true
-        // Suppress macOS's native 4/5-finger Apps/Launchpad pinch while matching fingers are down
-        if activeCount >= 4 {
-            isTrackingMatchingPinch = true
-        }
-
-        if gestureTriggeredInCurrentTouch {
-            lock.unlock()
-            return
-        }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastTriggerTime < 0.65 {
-            lock.unlock()
-            return
-        }
+        let overlayVisible = _isOverlayVisible
 
         let n = Float(activeCount)
         cx /= n
@@ -437,17 +434,48 @@ final class TrackpadGestureManager {
             minSpread = avgSpread
         }
 
+        // Suppress macOS's native 4/5-finger Launchpad / Show Desktop gestures when App Basket handles them.
+        // When overlay is hidden, allow macOS's Show Desktop spread to pass through untouched.
+        if activeCount >= 4 {
+            if overlayVisible {
+                isTrackingMatchingPinch = true
+            } else {
+                let clearlyExpanding = (minSpread < 0.28 && avgSpread > minSpread * 1.18 && (avgSpread - minSpread) > 0.022)
+                isTrackingMatchingPinch = !clearlyExpanding
+            }
+        }
+
+        if gestureTriggeredInCurrentTouch {
+            lock.unlock()
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastTriggerTime < 0.55 {
+            lock.unlock()
+            return
+        }
+
         let clampedSens = Float(min(max(sens, 0.2), 1.0))
         let shrinkThresholdRatio: Float = 0.62 + clampedSens * 0.20
         let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.095 : 0.11
+        let isPinchIn = (maxSpread > minStartSpread && avgSpread < maxSpread * shrinkThresholdRatio)
 
-        let shouldTrigger = (maxSpread > minStartSpread && avgSpread < maxSpread * shrinkThresholdRatio)
+        let expandThresholdRatio: Float = 1.48 - clampedSens * 0.24
+        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.025 : 0.030
+        let isPinchOut = (minSpread < 0.28 && avgSpread > minSpread * expandThresholdRatio && (avgSpread - minSpread) > minExpandDelta)
+
         var callback: (() -> Void)?
-        if shouldTrigger {
+        if isPinchOut && overlayVisible {
             gestureTriggeredInCurrentTouch = true
             lastTriggerTime = now
             suppressSystemGestureUntil = now + 0.70
-            callback = onPinchToggle
+            callback = onPinchOut
+        } else if isPinchIn {
+            gestureTriggeredInCurrentTouch = true
+            lastTriggerTime = now
+            suppressSystemGestureUntil = now + 0.70
+            callback = onPinchIn
         }
         lock.unlock()
 

@@ -242,14 +242,14 @@ final class LayoutStore: ObservableObject {
             // Preserve all user folders, custom names, hidden apps & settings across DMG upgrades
             rescanApps(preserveLayout: true)
             // One-time non-destructive pinned Page 1 layout migration while keeping every folder & setting intact
-            if config.defaultFoldersVersion < 7 {
-                config.defaultFoldersVersion = 7
+            if config.defaultFoldersVersion < 8 {
+                config.defaultFoldersVersion = 8
                 config.sortOption = .custom
                 sortExistingLayoutByPinyinAZ()
             }
         } else {
             config.hasMigratedDefaultFolders = true
-            config.defaultFoldersVersion = 7
+            config.defaultFoldersVersion = 8
             config.sortOption = .custom
             rescanApps(preserveLayout: false)
         }
@@ -269,7 +269,8 @@ final class LayoutStore: ObservableObject {
     }
 
     /// Arranges default layout so Page 1 pins:
-    /// - Row 1: App Store (0), 日历 (1), 时钟 (2), 备忘录 (3), ..., 计算器 (cols-2), 照片 (cols-1)
+    /// - Row 1: App Store (0), 日历 (1), 时钟 (2), 备忘录 (3), 地图 (4), 计算器 (cols-2), 照片 (cols-1)
+    /// - Row 2: 电话 (cols), 邮件 (cols+1), Safari 浏览器 (cols+2)
     /// - Row 5 cols 0..2: 实用工具, 其他, 游戏
     /// - Page 1 last slot (cap-1): 系统设置
     /// All remaining apps/folders fill open slots on Page 1 and subsequent pages in A–Z Pinyin order.
@@ -294,11 +295,11 @@ final class LayoutStore: ObservableObject {
 
         if totalCount < cap {
             var page1: [GridEntry] = []
-            for pin in [PinyinSort.DefaultPage1Pin.appStore, .calendar, .clock, .notes] {
+            for pin in [PinyinSort.DefaultPage1Pin.appStore, .calendar, .clock, .notes, .maps, .calculator, .photos, .phone, .mail, .safari] {
                 if let e = pinnedMap[pin] { page1.append(e) }
             }
             page1.append(contentsOf: normal)
-            for pin in [PinyinSort.DefaultPage1Pin.calculator, .photos, .utilities, .other, .games, .systemSettings] {
+            for pin in [PinyinSort.DefaultPage1Pin.utilities, .other, .games, .systemSettings] {
                 if let e = pinnedMap[pin] { page1.append(e) }
             }
             return [page1]
@@ -321,9 +322,17 @@ final class LayoutStore: ObservableObject {
         place(.calendar, at: 1)
         place(.clock, at: 2)
         place(.notes, at: 3)
+        if cols >= 5 {
+            place(.maps, at: 4)
+        }
         if cols >= 2 {
             place(.calculator, at: cols - 2)
             place(.photos, at: cols - 1)
+        }
+        if rows >= 2 {
+            place(.phone, at: cols)
+            if cols >= 2 { place(.mail, at: cols + 1) }
+            if cols >= 3 { place(.safari, at: cols + 2) }
         }
         place(.systemSettings, at: lastSlot)
         place(.utilities, at: row5Start)
