@@ -30,7 +30,7 @@ struct SettingsView: View {
                             .foregroundColor(.secondary)
                             .frame(width: 44, alignment: .trailing)
                     }
-                    Text("用拇指与其余三指（或四指）在触控板上向内捏合即可呼出或关闭 AppBasket。")
+                    Text("用拇指与其余三指（或四指）在触控板上向内捏合即可呼出或关闭 App Basket。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

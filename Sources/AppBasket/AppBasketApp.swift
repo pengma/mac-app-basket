@@ -55,17 +55,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "AppBasket")
+            button.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "App Basket")
             button.image?.isTemplate = true
         }
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "打开 AppBasket", action: #selector(openLaunchpad), keyEquivalent: "")
+        menu.addItem(withTitle: "打开 App Basket", action: #selector(openLaunchpad), keyEquivalent: "")
         menu.addItem(withTitle: "设置...", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "重新扫描应用", action: #selector(rescanApps), keyEquivalent: "r")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "退出 AppBasket", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: "退出 App Basket", action: #selector(quitApp), keyEquivalent: "q")
 
         for menuItem in menu.items {
             menuItem.target = self
@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindow == nil {
             let hosting = NSHostingController(rootView: SettingsView(store: LayoutStore.shared))
             let window = NSWindow(contentViewController: hosting)
-            window.title = "AppBasket 设置"
+            window.title = "App Basket 设置"
             window.styleMask = [.titled, .closable]
             window.center()
             window.isReleasedWhenClosed = false
