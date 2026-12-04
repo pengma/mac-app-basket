@@ -254,19 +254,45 @@ func renderCGImage(size: Int) -> CGImage? {
     return ctx.makeImage()
 }
 
-let sizes = [16, 32, 64, 128, 256, 512, 1024]
+let entries: [(px: Int, dpi: Int)] = [
+    (16, 72),
+    (32, 144),
+    (32, 72),
+    (64, 144),
+    (128, 72),
+    (256, 144),
+    (256, 72),
+    (512, 144),
+    (512, 72),
+    (1024, 144)
+]
+
 let outURL = URL(fileURLWithPath: outputPath)
 try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-guard let dest = CGImageDestinationCreateWithURL(outURL as CFURL, UTType.icns.identifier as CFString, sizes.count, nil) else {
+guard let dest = CGImageDestinationCreateWithURL(outURL as CFURL, UTType.icns.identifier as CFString, entries.count, nil) else {
     fputs("Failed to create ICNS destination\n", stderr)
     exit(1)
 }
 
-for px in sizes {
-    if let cg = renderCGImage(size: px) {
-        CGImageDestinationAddImage(dest, cg, nil)
-        if px == 512, let previewPath {
+var renderedCache: [Int: CGImage] = [:]
+for entry in entries {
+    let cg: CGImage?
+    if let cached = renderedCache[entry.px] {
+        cg = cached
+    } else if let fresh = renderCGImage(size: entry.px) {
+        renderedCache[entry.px] = fresh
+        cg = fresh
+    } else {
+        cg = nil
+    }
+    if let cg {
+        let props: CFDictionary = [
+            kCGImagePropertyDPIWidth: entry.dpi,
+            kCGImagePropertyDPIHeight: entry.dpi
+        ] as CFDictionary
+        CGImageDestinationAddImage(dest, cg, props)
+        if entry.px == 512 && entry.dpi == 72, let previewPath {
             let pURL = URL(fileURLWithPath: previewPath)
             if let pDest = CGImageDestinationCreateWithURL(pURL as CFURL, UTType.png.identifier as CFString, 1, nil) {
                 CGImageDestinationAddImage(pDest, cg, nil)
@@ -282,4 +308,4 @@ guard CGImageDestinationFinalize(dest) else {
 }
 
 let sizeBytes = (try? FileManager.default.attributesOfItem(atPath: outputPath)[.size] as? Int) ?? 0
-print("Generated standard TOC .icns at \(outputPath) (\(sizeBytes) bytes)")
+print("Generated full Retina TOC .icns at \(outputPath) (\(sizeBytes) bytes)")

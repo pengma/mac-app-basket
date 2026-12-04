@@ -10,9 +10,15 @@ BUNDLE_ID="com.appbasket.app"
 VERSION="1.0.0"
 BUILD_DIR="$PROJECT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$DISPLAY_NAME.app"
-CONTENTS_DIR="$APP_BUNDLE/Contents"
+
+# Build inside a hidden staging directory first so Finder / LaunchServices never indexes a half-built .app
+STAGING_ROOT="$BUILD_DIR/.staging_$$"
+STAGING_APP="$STAGING_ROOT/$DISPLAY_NAME.app"
+CONTENTS_DIR="$STAGING_APP/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
+trap 'rm -rf "$STAGING_ROOT"' EXIT
 
 echo "🔨 1/5 Compiling $BIN_NAME (Release)..."
 swift build --disable-sandbox -c release
@@ -24,11 +30,10 @@ if [ ! -f "$BIN_PATH" ]; then
 fi
 
 echo "🎨 2/5 Generating AppIcon.icns..."
-rm -rf "$BUILD_DIR/PinchPad.app" "$BUILD_DIR/PinchPad.zip" "$BUILD_DIR/AppBasket.app" "$BUILD_DIR/AppIcon.iconset" "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
-swift scripts/generate_icon.swift "$RESOURCES_DIR/AppIcon.icns"
+swift scripts/generate_icon.swift "$RESOURCES_DIR/AppIcon.icns" "$BUILD_DIR/AppIcon_preview.png"
 
-echo "📦 3/5 Assembling $DISPLAY_NAME.app..."
+echo "📦 3/5 Assembling $DISPLAY_NAME.app (atomic staging)..."
 cp "$BIN_PATH" "$MACOS_DIR/$BIN_NAME"
 chmod +x "$MACOS_DIR/$BIN_NAME"
 
@@ -47,7 +52,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundleExecutable</key>
     <string>$BIN_NAME</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon.icns</string>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>$BUNDLE_ID</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -73,14 +78,21 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 EOF
 
 echo "🔏 4/5 Signing app (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --force --deep --sign - "$STAGING_APP"
+
+# Atomically publish the completed & signed bundle to build/
+rm -rf "$BUILD_DIR/PinchPad.app" "$BUILD_DIR/PinchPad.zip" "$BUILD_DIR/AppBasket.app" "$BUILD_DIR/AppIcon.iconset" "$APP_BUNDLE"
+mv "$STAGING_APP" "$APP_BUNDLE"
+touch "$APP_BUNDLE"
+
+# Refresh LaunchServices registration if allowed (silently skipped in sandboxed shells)
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_BUNDLE" >/dev/null 2>&1 || true
 
 echo "🗜️ 5/5 Creating shareable package..."
 rm -f "$BUILD_DIR/$BIN_NAME.zip" "$BUILD_DIR/$BIN_NAME.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$BUILD_DIR/$BIN_NAME.zip"
 
-DMG_STAGING="$BUILD_DIR/dmg_staging"
-rm -rf "$DMG_STAGING"
+DMG_STAGING="$STAGING_ROOT/dmg_staging"
 mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
@@ -89,7 +101,6 @@ if hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$DMG_STAGING" -ov -format
 else
     echo "   ℹ️ DMG skipped in sandboxed shell (run ./scripts/build_app.sh in Terminal for .dmg; $BIN_NAME.zip is ready!)"
 fi
-rm -rf "$DMG_STAGING"
 
 echo "✅ Done!"
 echo "   App: $APP_BUNDLE"
