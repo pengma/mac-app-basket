@@ -114,7 +114,7 @@ final class LayoutStore: ObservableObject {
         case .custom:
             return flat
         case .nameAsc:
-            return flat.sorted { PinyinSort.isEntryAscending($0, $1) { displayName(for: $0) } }
+            return flat.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
         case .nameDesc:
             return flat.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
         case .dateAddedDesc:
@@ -143,9 +143,6 @@ final class LayoutStore: ObservableObject {
     func displayedPages() -> [[GridEntry]] {
         if config.sortOption == .custom {
             return pages.isEmpty ? [[]] : pages
-        }
-        if config.sortOption == .nameAsc {
-            return arrangePinnedPages(from: displayedFlatEntries())
         }
         return chunk(displayedFlatEntries(), capacity: config.gridDensity.pageCapacity)
     }
@@ -251,14 +248,14 @@ final class LayoutStore: ObservableObject {
             self.pages = savedPages
             // Preserve all user folders, custom names, hidden apps & settings across DMG upgrades
             rescanApps(preserveLayout: true)
-            // One-time non-destructive pinned Page 1 (top 3 + Row 5 folders + System Settings last) + A-Z Pinyin migration
-            if config.defaultFoldersVersion < 5 {
-                config.defaultFoldersVersion = 5
+            // One-time non-destructive pinned Page 1 layout migration while keeping every folder & setting intact
+            if config.defaultFoldersVersion < 6 {
+                config.defaultFoldersVersion = 6
                 sortExistingLayoutByPinyinAZ()
             }
         } else {
             config.hasMigratedDefaultFolders = true
-            config.defaultFoldersVersion = 5
+            config.defaultFoldersVersion = 6
             rescanApps(preserveLayout: false)
         }
     }
@@ -271,76 +268,72 @@ final class LayoutStore: ObservableObject {
                 folder.apps.sort { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
                 return .folder(folder)
             }
-        }.sorted { PinyinSort.isEntryAscending($0, $1) { displayName(for: $0) } }
+        }.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
         pages = arrangePinnedPages(from: flat)
         saveLayout()
     }
 
-    /// Arranges entries so Page 1 pins:
-    /// - Slots 0..2: App Store, 日历, 时钟
+    /// Arranges default layout so Page 1 pins:
+    /// - Row 1: App Store (0), 日历 (1), 时钟 (2), 备忘录 (3), ..., 计算器 (cols-2), 照片 (cols-1)
     /// - Row 5 cols 0..2: 实用工具, 其他, 游戏
-    /// - Page 1 last slot: 系统设置
+    /// - Page 1 last slot (cap-1): 系统设置
     /// All remaining apps/folders fill open slots on Page 1 and subsequent pages in A–Z Pinyin order.
     private func arrangePinnedPages(from sortedEntries: [GridEntry]) -> [[GridEntry]] {
         let cols = max(1, config.gridDensity.columns)
         let rows = max(1, config.gridDensity.rows)
         let cap = max(1, config.gridDensity.pageCapacity)
 
-        var topPinned: [GridEntry] = []
-        var row5Folders: [(rank: Int, entry: GridEntry)] = []
-        var systemSettings: GridEntry?
+        var pinnedMap: [PinyinSort.DefaultPage1Pin: GridEntry] = [:]
         var normal: [GridEntry] = []
 
         for entry in sortedEntries {
-            let rank = PinyinSort.priorityRank(for: entry)
-            if rank < 3 {
-                topPinned.append(entry)
-            } else if rank == 4 && systemSettings == nil {
-                systemSettings = entry
-            } else if let fRank = PinyinSort.pinnedRow5FolderRank(for: entry) {
-                row5Folders.append((fRank, entry))
+            if let pin = PinyinSort.defaultPage1Pin(for: entry), pinnedMap[pin] == nil {
+                pinnedMap[pin] = entry
             } else {
                 normal.append(entry)
             }
         }
 
-        topPinned.sort { PinyinSort.priorityRank(for: $0) < PinyinSort.priorityRank(for: $1) }
-        row5Folders.sort { $0.rank < $1.rank }
-        let orderedRow5 = row5Folders.map { $0.entry }
-
-        let totalCount = topPinned.count + orderedRow5.count + normal.count + (systemSettings != nil ? 1 : 0)
+        let totalCount = pinnedMap.count + normal.count
         guard totalCount > 0 else { return [[]] }
 
         if totalCount < cap {
             var page1: [GridEntry] = []
-            page1.append(contentsOf: topPinned)
+            for pin in [PinyinSort.DefaultPage1Pin.appStore, .calendar, .clock, .notes] {
+                if let e = pinnedMap[pin] { page1.append(e) }
+            }
             page1.append(contentsOf: normal)
-            page1.append(contentsOf: orderedRow5)
-            if let settings = systemSettings {
-                page1.append(settings)
+            for pin in [PinyinSort.DefaultPage1Pin.calculator, .photos, .utilities, .other, .games, .systemSettings] {
+                if let e = pinnedMap[pin] { page1.append(e) }
             }
             return [page1]
         }
 
         var slots = Array<GridEntry?>(repeating: nil, count: cap)
-        for (i, entry) in topPinned.enumerated() where i < cap {
-            slots[i] = entry
-        }
-
         let row5Start = min(4, max(0, rows - 1)) * cols
         let lastSlot = cap - 1
-        if let settings = systemSettings {
-            slots[lastSlot] = settings
-        }
 
-        for (i, folderEntry) in orderedRow5.enumerated() {
-            let target = row5Start + i
-            if target < lastSlot, slots[target] == nil {
-                slots[target] = folderEntry
+        func place(_ pin: PinyinSort.DefaultPage1Pin, at index: Int) {
+            guard let entry = pinnedMap[pin] else { return }
+            if index >= 0 && index < cap && slots[index] == nil {
+                slots[index] = entry
             } else {
-                normal.append(folderEntry)
+                normal.append(entry)
             }
         }
+
+        place(.appStore, at: 0)
+        place(.calendar, at: 1)
+        place(.clock, at: 2)
+        place(.notes, at: 3)
+        if cols >= 2 {
+            place(.calculator, at: cols - 2)
+            place(.photos, at: cols - 1)
+        }
+        place(.systemSettings, at: lastSlot)
+        place(.utilities, at: row5Start)
+        place(.other, at: row5Start + 1)
+        place(.games, at: row5Start + 2)
 
         var normalIdx = 0
         for idx in 0..<cap where slots[idx] == nil {
@@ -375,7 +368,7 @@ final class LayoutStore: ObservableObject {
         let visibleByPath = Dictionary(uniqueKeysWithValues: visibleAll.map { ($0.bundlePath, $0) })
 
         if !preserveLayout || pages.isEmpty {
-            // Default unified A-Z sort (English + Chinese Pinyin initials A-Z)
+            // Default unified A-Z sort (English + Chinese Pinyin initials A-Z) with Page 1 pinned slots
             var entries: [GridEntry] = visibleMain.map { .app($0) }
             if !visibleUtilities.isEmpty {
                 entries.append(.folder(FolderItem(name: L10n.utilitiesFolder, apps: visibleUtilities)))
@@ -386,7 +379,7 @@ final class LayoutStore: ObservableObject {
             if !visibleGames.isEmpty {
                 entries.append(.folder(FolderItem(name: L10n.gamesFolder, apps: visibleGames)))
             }
-            entries.sort { PinyinSort.isEntryAscending($0, $1) { displayName(for: $0) } }
+            entries.sort { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
 
             pages = arrangePinnedPages(from: entries)
             saveLayout()
