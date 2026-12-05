@@ -73,11 +73,6 @@ private final class RenameDialogState: ObservableObject {
     @Published var text: String = ""
 }
 
-@MainActor
-private final class PagerPositionState: ObservableObject {
-    @Published var scrolledPage: Int? = nil
-}
-
 struct LaunchpadView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var state: OverlayState
@@ -92,7 +87,6 @@ struct LaunchpadView: View {
     // Held as plain reference (not @ObservedObject/@StateObject) so 120Hz drag hover updates NEVER re-render LaunchpadView.body
     private let dragState = LaunchpadDragState.shared
     @StateObject private var renameState = RenameDialogState()
-    @StateObject private var pagerState = PagerPositionState()
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isModalTextFocused: Bool
 
@@ -876,72 +870,48 @@ struct LaunchpadView: View {
             let gridMaxWidth: CGFloat = isWindowMode ? .infinity : min(pageW, 1560)
 
             ZStack(alignment: .center) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(displayedPages.enumerated()), id: \.offset) { pageIdx, pageEntries in
-                            ZStack(alignment: isWindowMode ? .top : .center) {
-                                Color.clear
-                                    .frame(width: pageW, height: pageH)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        handleGridEmptySpaceTap()
-                                    }
-                                    .onLongPressGesture(minimumDuration: 0.45) {
-                                        handleEmptyAreaLongPress()
-                                    }
-
-                                LazyVGrid(columns: columns, spacing: rowSpacing) {
-                                    ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
-                                        makeTile(entry: entry, page: pageIdx, index: index, tileIconSize: effectiveIconSize)
-                                    }
-                                }
-                                .padding(.horizontal, horizontalPadding)
-                                .frame(maxWidth: gridMaxWidth)
-                                .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
+                NativePagedContainer(
+                    pageCount: displayedPages.count,
+                    currentPage: safePage,
+                    isInteractionEnabled: !hasActiveModal,
+                    onPageChanged: { newPage in
+                        if state.currentPage != newPage {
+                            state.currentPage = newPage
+                        }
+                    }
+                ) { pageIdx in
+                    let pageEntries = displayedPages.indices.contains(pageIdx) ? displayedPages[pageIdx] : []
+                    ZStack(alignment: isWindowMode ? .top : .center) {
+                        Color.clear
+                            .frame(width: pageW, height: pageH)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                handleGridEmptySpaceTap()
                             }
-                            .frame(width: pageW, height: pageH, alignment: isWindowMode ? .top : .center)
-                            .onDrop(
-                                of: [.text],
-                                delegate: PageBackgroundDropDelegate(
-                                    pageIndex: pageIdx,
-                                    dragState: dragState,
-                                    store: store
-                                )
-                            )
-                            .id(pageIdx)
+                            .onLongPressGesture(minimumDuration: 0.45) {
+                                handleEmptyAreaLongPress()
+                            }
+
+                        LazyVGrid(columns: columns, spacing: rowSpacing) {
+                            ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
+                                makeTile(entry: entry, page: pageIdx, index: index, tileIconSize: effectiveIconSize)
+                            }
                         }
+                        .padding(.horizontal, horizontalPadding)
+                        .frame(maxWidth: gridMaxWidth)
+                        .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
                     }
-                    .scrollTargetLayout()
+                    .frame(width: pageW, height: pageH, alignment: isWindowMode ? .top : .center)
+                    .onDrop(
+                        of: [.text],
+                        delegate: PageBackgroundDropDelegate(
+                            pageIndex: pageIdx,
+                            dragState: dragState,
+                            store: store
+                        )
+                    )
                 }
-                .scrollIndicators(.never)
-                .applyPagedScrollTargetBehavior()
-                .scrollPosition(id: $pagerState.scrolledPage)
-                .scrollDisabled(displayedPages.count <= 1)
-                .onAppear {
-                    var noAnim = Transaction()
-                    noAnim.disablesAnimations = true
-                    withTransaction(noAnim) {
-                        pagerState.scrolledPage = safePage
-                    }
-                }
-                .onChange(of: pagerState.scrolledPage) { _, newPage in
-                    guard let newPage, displayedPages.indices.contains(newPage), state.currentPage != newPage else { return }
-                    state.currentPage = newPage
-                }
-                .onChange(of: state.currentPage) { _, newPage in
-                    let clamped = min(max(0, newPage), max(0, displayedPages.count - 1))
-                    if pagerState.scrolledPage != clamped {
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
-                            pagerState.scrolledPage = clamped
-                        }
-                    }
-                }
-                .onChange(of: displayedPages.count) { _, newCount in
-                    let clamped = min(max(0, state.currentPage), max(0, newCount - 1))
-                    if pagerState.scrolledPage != clamped {
-                        pagerState.scrolledPage = clamped
-                    }
-                }
+                .frame(width: pageW, height: pageH)
 
                 PageEdgeDropOverlay(
                     dragState: dragState,
@@ -2556,18 +2526,5 @@ private struct FolderModalView: View {
             store.renameFolder(folderID: folder.id, newName: trimmed)
         }
         editState.isEditingTitle = false
-    }
-}
-
-// MARK: - Native Paged ScrollTargetBehavior Helper
-
-private extension View {
-    @ViewBuilder
-    func applyPagedScrollTargetBehavior() -> some View {
-        if #available(macOS 26.0, *) {
-            self.scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne))
-        } else {
-            self.scrollTargetBehavior(.viewAligned(limitBehavior: .always))
-        }
     }
 }

@@ -17,10 +17,12 @@ final class IconCache {
         }
         // Resolve symlinks (e.g. macOS Cryptex Safari.app) so macOS does not draw an alias arrow badge
         let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        let img = NSWorkspace.shared.icon(forFile: resolvedPath)
-        img.size = NSSize(width: size, height: size)
-        cache.setObject(img, forKey: key)
-        return img
+        let raw = NSWorkspace.shared.icon(forFile: resolvedPath)
+        // Pre-rasterize into a single 2x Retina bitmap (256x256px) so SwiftUI & CoreAnimation never
+        // re-decode multi-representation 1024x1024 .icns bundles during 120Hz paging or hover.
+        let rasterized = Self.rasterize(source: raw, size: size)
+        cache.setObject(rasterized, forKey: key)
+        return rasterized
     }
 
     /// Returns a cached 16pt @2x single-bitmap NSImage tailored for NSMenu so menu scrolling & XPC stay silky-smooth.
