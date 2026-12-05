@@ -109,9 +109,10 @@ private final class LaunchpadPanel: NSPanel {
 final class OverlayWindowController {
     static let shared = OverlayWindowController()
 
-    /// Fullscreen sits at MainMenu level (24) — covers Dock & Menu Bar while staying strictly below
-    /// macOS Status/Screenshot floating thumbnails (25+). Window mode uses .floating (3).
-    static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)))
+    /// Fullscreen sits right above Status Bar level (26) — cleanly covers both the macOS Menu Bar (24)
+    /// and right-side Status Bar icons (25) for an edge-to-edge LaunchOS-style look, while staying below
+    /// NSMenu (101) and dynamically yielding to macOS Screenshot / QuickLook windows via adjustLevelForScreenshotUI().
+    static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
 
     let state = OverlayState()
     var onOpenSettings: (() -> Void)?
@@ -573,7 +574,7 @@ final class OverlayWindowController {
     }
 
     var canNavigatePages: Bool {
-        LayoutStore.shared.config.browseStyle == .paged
+        (LayoutStore.shared.config.displayMode == .fullscreen || LayoutStore.shared.config.browseStyle == .paged)
             && state.openFolderID == nil
             && state.searchText.isEmpty
             && state.creatingFolderApps == nil

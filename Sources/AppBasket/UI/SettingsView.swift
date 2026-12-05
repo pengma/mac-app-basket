@@ -256,6 +256,13 @@ struct SettingsView: View {
                         Text(style.title).tag(style)
                     }
                 }
+                .disabled(store.config.displayMode == .fullscreen)
+
+                if store.config.displayMode == .fullscreen {
+                    Text(L10n.t("全屏模式固定使用分页浏览，浏览方式仅在窗口模式下生效。", "Fullscreen mode always uses Paged browsing; Browse Style applies to Window mode only."))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
 
                 Picker(L10n.gridDensity, selection: $store.config.gridDensity) {
                     ForEach(GridDensity.allCases) { density in

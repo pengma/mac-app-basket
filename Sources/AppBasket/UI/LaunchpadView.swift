@@ -371,16 +371,16 @@ struct LaunchpadView: View {
             .offset(y: state.isAppearing ? 0 : -28)
             .scaleEffect(state.isAppearing ? 1.0 : 1.08)
             .opacity(state.isAppearing ? 1.0 : 0.0)
+            .zIndex(20)
 
             if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchResultsGrid
-            } else if store.config.browseStyle == .scroll {
-                scrollableGrid
             } else {
+                // Fullscreen mode always uses paged browsing (scroll mode is restricted to Window mode)
                 pagedGrid(displayedPages: displayedPages, safePage: safePage)
             }
 
-            if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
+            if state.searchText.isEmpty && displayedPages.count > 1 {
                 pageIndicator(pageCount: displayedPages.count, activePage: safePage)
                     .padding(.top, 6)
                     .padding(.bottom, 28)
@@ -460,6 +460,7 @@ struct LaunchpadView: View {
             .padding(.vertical, 14)
             .offset(y: state.isAppearing ? 0 : -14)
             .opacity(state.isAppearing ? 1.0 : 0.0)
+            .zIndex(20)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.09))
@@ -593,7 +594,7 @@ struct LaunchpadView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .modifier(InstantHoverTooltip(text: helpText, isWindowMode: isWindowMode, alignment: .bottom))
         .accessibilityLabel(helpText)
     }
 
@@ -617,7 +618,7 @@ struct LaunchpadView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .modifier(InstantHoverTooltip(text: helpText, isWindowMode: isWindowMode, alignment: .bottom))
         .accessibilityLabel(helpText)
     }
 
@@ -640,7 +641,7 @@ struct LaunchpadView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .modifier(InstantHoverTooltip(text: helpText, isWindowMode: isWindowMode, alignment: .bottom))
         .accessibilityLabel(helpText)
     }
 
@@ -703,18 +704,20 @@ struct LaunchpadView: View {
                 }
             }
 
-            // Browse Style Submenu
-            Menu(L10n.browseStyle) {
-                ForEach(BrowseStyle.allCases) { style in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            store.config.browseStyle = style
-                        }
-                    } label: {
-                        if store.config.browseStyle == style {
-                            Label(style.title, systemImage: "checkmark")
-                        } else {
-                            Text(style.title)
+            // Browse Style Submenu (Window mode only; Fullscreen is always Paged)
+            if isWindowMode {
+                Menu(L10n.browseStyle) {
+                    ForEach(BrowseStyle.allCases) { style in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.config.browseStyle = style
+                            }
+                        } label: {
+                            if store.config.browseStyle == style {
+                                Label(style.title, systemImage: "checkmark")
+                            } else {
+                                Text(style.title)
+                            }
                         }
                     }
                 }
@@ -792,6 +795,8 @@ struct LaunchpadView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .modifier(InstantHoverTooltip(text: L10n.t("更多选项与设置", "More Options & Settings"), isWindowMode: isWindowMode, alignment: .bottomTrailing))
+        .accessibilityLabel(L10n.t("更多选项与设置", "More Options & Settings"))
     }
 
     private func resetToDefaultOrder() {
@@ -978,9 +983,12 @@ struct LaunchpadView: View {
 
         let approxTileWidth = resolvedIconSize + (isWindowMode ? 32 : 44)
 
-        // Radial inward convergence vector from the four edges toward grid center
+        // Radial inward convergence vector from the four edges toward grid center.
+        // In vertical scroll mode (page == nil), skip radial entry transforms on lazily-materialized lower rows
+        // so vertical scrolling stays locked at 120fps without per-row animation overhead.
         let colCount = max(1, store.config.gridDensity.columns)
         let rowCount = max(1, store.config.gridDensity.rows)
+        let shouldAnimateEntry = (page != nil) || (index < colCount * rowCount)
         let col = index % colCount
         let row = min(index / colCount, rowCount - 1)
         let centerCol = CGFloat(colCount - 1) / 2.0
@@ -994,6 +1002,7 @@ struct LaunchpadView: View {
             ? (1.16 + min(0.08, radialDist * 0.02))
             : (1.24 + min(0.14, radialDist * 0.035))
         let entryDelay = state.isAppearing ? Double(radialDist) * 0.010 : 0.0
+        let isVisible = state.isAppearing || !shouldAnimateEntry
 
         return GridEntryTile(
             entry: entry,
@@ -1054,16 +1063,18 @@ struct LaunchpadView: View {
                 state.uninstallingApp = app
             }
         )
-        .scaleEffect(state.isAppearing ? 1.0 : initialScale)
+        .scaleEffect(isVisible ? 1.0 : initialScale)
         .offset(
-            x: state.isAppearing ? 0 : nx * spreadX,
-            y: state.isAppearing ? 0 : ny * spreadY
+            x: isVisible ? 0 : nx * spreadX,
+            y: isVisible ? 0 : ny * spreadY
         )
-        .opacity(state.isAppearing ? 1.0 : 0.0)
+        .opacity(isVisible ? 1.0 : 0.0)
         .animation(
-            state.isAppearing
-                ? .spring(response: 0.44, dampingFraction: 0.84).delay(entryDelay)
-                : .easeIn(duration: 0.18),
+            shouldAnimateEntry
+                ? (state.isAppearing
+                    ? .spring(response: 0.44, dampingFraction: 0.84).delay(entryDelay)
+                    : .easeIn(duration: 0.18))
+                : nil,
             value: state.isAppearing
         )
         .onDrag {
@@ -1536,6 +1547,56 @@ struct LaunchpadView: View {
 @MainActor
 private final class TileVisualState: ObservableObject {
     @Published var isHovering = false
+}
+
+/// Instant (0ms delay) hover tooltip pill for toolbar action buttons in both Fullscreen and Window modes.
+private struct InstantHoverTooltip: ViewModifier {
+    let text: String
+    let isWindowMode: Bool
+    var alignment: Alignment = .bottom
+
+    @StateObject private var hover = TileVisualState()
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                Circle()
+                    .fill(
+                        hover.isHovering
+                            ? (isWindowMode ? Color.primary.opacity(0.09) : Color.white.opacity(0.16))
+                            : Color.clear
+                    )
+            )
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.10)) {
+                    hover.isHovering = hovering
+                }
+            }
+            .overlay(alignment: alignment) {
+                if hover.isHovering {
+                    Text(text)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color(nsColor: .black).opacity(isWindowMode ? 0.84 : 0.78))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+                                )
+                                .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+                        )
+                        .offset(y: isWindowMode ? 32 : 28)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
+                        .zIndex(200)
+                }
+            }
+    }
 }
 
 private struct JiggleModifier: ViewModifier {

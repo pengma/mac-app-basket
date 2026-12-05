@@ -224,6 +224,8 @@ final class NativePagedHostView<PageContent: View>: NSView {
             } else {
                 dragOffset = 0
             }
+            // Pre-warm GPU page textures on finger contact so even the very first swipe frame has 0ms hitch
+            setPagesRasterized(true)
             smoothedVelocityX = 0
             lastEventTime = ProcessInfo.processInfo.systemUptime
             isTrackingHorizontal = false
@@ -274,6 +276,9 @@ final class NativePagedHostView<PageContent: View>: NSView {
         // 3. Finger lift (.ended / .cancelled): sensitive Launchpad-style flip decision + native CASpringAnimation
         if event.phase == .ended || event.phase == .cancelled {
             guard isTrackingHorizontal else {
+                if !isAnimatingSpring {
+                    setPagesRasterized(false)
+                }
                 super.scrollWheel(with: event)
                 return
             }
@@ -379,14 +384,14 @@ final class NativePagedHostView<PageContent: View>: NSView {
         spring.fromValue = startDelta
         spring.toValue = 0.0
         spring.mass = 1.0
-        spring.stiffness = 340.0
-        spring.damping = 34.0
+        spring.stiffness = 380.0
+        spring.damping = 38.0
         // Normalize initial velocity to CoreAnimation's unit distance convention:
         // (toValue - fromValue) == -startDelta, so positive initialVelocity moves toward target in both directions.
         let signedDistance = abs(startDelta) >= 80.0 ? -startDelta : (startDelta >= 0 ? -80.0 : 80.0)
         let normVel = releaseVelocityX / signedDistance
         spring.initialVelocity = min(12.0, max(-4.0, normVel))
-        spring.duration = min(0.42, spring.settlingDuration)
+        spring.duration = min(0.36, spring.settlingDuration)
         spring.isRemovedOnCompletion = true
 
         CATransaction.begin()
