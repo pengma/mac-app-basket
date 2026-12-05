@@ -462,6 +462,8 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
 
+                displayModeToggleButton(iconSize: 28)
+
                 moreOptionsMenu(badgeColor: .accentColor, iconSize: 28)
             }
             .padding(.horizontal, 22)
@@ -577,11 +579,13 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
 
+            displayModeToggleButton(iconSize: 20)
+
             moreOptionsMenu(badgeColor: Color(red: 0.20, green: 0.62, blue: 1.0), iconSize: 20)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .frame(width: 316)
+        .frame(width: 344)
         .background(
             LiquidGlassSurface(
                 cornerRadius: 20,
@@ -596,6 +600,33 @@ struct LaunchpadView: View {
             )
             .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
         )
+    }
+
+    private func displayModeToggleButton(iconSize: CGFloat) -> some View {
+        let targetMode: DisplayMode = isWindowMode ? .fullscreen : .window
+        let symbolName = isWindowMode
+            ? "arrow.up.left.and.arrow.down.right"
+            : "arrow.down.right.and.arrow.up.left"
+        let helpText = isWindowMode
+            ? L10n.t("切换到全屏模式", "Switch to Fullscreen Mode")
+            : L10n.t("切换到窗口模式", "Switch to Window Mode")
+
+        return Button {
+            OverlayWindowController.shared.switchDisplayMode(to: targetMode)
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(isWindowMode ? Color.primary.opacity(0.10) : Color.white.opacity(0.18))
+                    .frame(width: iconSize, height: iconSize)
+                Image(systemName: symbolName)
+                    .font(.system(size: iconSize * 0.44, weight: .semibold))
+                    .foregroundColor(isWindowMode ? .primary.opacity(0.82) : .white.opacity(0.92))
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
     }
 
     private func moreOptionsMenu(badgeColor: Color, iconSize: CGFloat) -> some View {
