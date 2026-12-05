@@ -462,9 +462,10 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
 
-                displayModeToggleButton(iconSize: 28)
-
-                moreOptionsMenu(badgeColor: .accentColor, iconSize: 28)
+                HStack(spacing: 4) {
+                    displayModeToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
+                    moreOptionsMenu(iconColor: .secondary, buttonSize: 26, symbolSize: 19)
+                }
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
@@ -579,13 +580,14 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
 
-            displayModeToggleButton(iconSize: 20)
-
-            moreOptionsMenu(badgeColor: Color(red: 0.20, green: 0.62, blue: 1.0), iconSize: 20)
+            HStack(spacing: 2) {
+                displayModeToggleButton(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 13)
+                moreOptionsMenu(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 16.5)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .frame(width: 344)
+        .frame(width: 336)
         .background(
             LiquidGlassSurface(
                 cornerRadius: 20,
@@ -602,7 +604,7 @@ struct LaunchpadView: View {
         )
     }
 
-    private func displayModeToggleButton(iconSize: CGFloat) -> some View {
+    private func displayModeToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
         let targetMode: DisplayMode = isWindowMode ? .fullscreen : .window
         let symbolName = isWindowMode
             ? "arrow.up.left.and.arrow.down.right"
@@ -614,22 +616,18 @@ struct LaunchpadView: View {
         return Button {
             OverlayWindowController.shared.switchDisplayMode(to: targetMode)
         } label: {
-            ZStack {
-                Circle()
-                    .fill(isWindowMode ? Color.primary.opacity(0.10) : Color.white.opacity(0.18))
-                    .frame(width: iconSize, height: iconSize)
-                Image(systemName: symbolName)
-                    .font(.system(size: iconSize * 0.44, weight: .semibold))
-                    .foregroundColor(isWindowMode ? .primary.opacity(0.82) : .white.opacity(0.92))
-            }
-            .contentShape(Circle())
+            Image(systemName: symbolName)
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundColor(iconColor)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(helpText)
         .accessibilityLabel(helpText)
     }
 
-    private func moreOptionsMenu(badgeColor: Color, iconSize: CGFloat) -> some View {
+    private func moreOptionsMenu(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
         Menu {
             Button {
                 onOpenAbout()
@@ -768,15 +766,14 @@ struct LaunchpadView: View {
             }
             .keyboardShortcut("q", modifiers: .command)
         } label: {
-            Image(systemName: "ellipsis.circle.fill")
-                .resizable()
-                .scaledToFit()
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(Color.white, badgeColor)
-                .frame(width: iconSize, height: iconSize)
-                .shadow(color: badgeColor.opacity(0.32), radius: 3, y: 1)
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: symbolSize, weight: .regular))
+                .foregroundColor(iconColor)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
     }
