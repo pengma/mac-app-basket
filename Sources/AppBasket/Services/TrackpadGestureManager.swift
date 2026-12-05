@@ -45,6 +45,7 @@ private typealias MTRegisterContactFrameCallbackFn = @convention(c) (UnsafeMutab
 private typealias MTUnregisterContactFrameCallbackFn = @convention(c) (UnsafeMutableRawPointer, MTContactCallback) -> Void
 private typealias MTDeviceStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Void
 private typealias MTDeviceStopFn = @convention(c) (UnsafeMutableRawPointer) -> Void
+private typealias MTDeviceIsRunningFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
 
 // Global C-callback trampoline (zero-allocation fast path for 0–2 finger frames)
 private func multitouchFrameCallback(
@@ -69,6 +70,7 @@ final class TrackpadGestureManager {
     static let shared = TrackpadGestureManager()
 
     private let lock = NSLock()
+    private let lifecycleLock = NSRecursiveLock()
     private var _gestureMode: TrackpadGestureMode = .fourOrFiveFingerPinch
     private var _sensitivity: Double = 0.72
     private var _isShuttingDown: Bool = false
@@ -133,6 +135,7 @@ final class TrackpadGestureManager {
     private var fnUnregisterCallback: MTUnregisterContactFrameCallbackFn?
     private var fnDeviceStart: MTDeviceStartFn?
     private var fnDeviceStop: MTDeviceStopFn?
+    private var fnDeviceIsRunning: MTDeviceIsRunningFn?
 
     // Gesture state (protected by lock)
     private var maxSpread: Float = 0
@@ -142,22 +145,36 @@ final class TrackpadGestureManager {
     private var isTrackingMatchingPinch = false
     private var suppressSystemGestureUntil: TimeInterval = 0
     private var lastTriggerTime: TimeInterval = 0
+    private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var pendingRestartWorkItem: DispatchWorkItem?
 
     private init() {
         loadFramework()
+        // Stop multitouch devices cleanly BEFORE sleep so MultitouchSupport's internal
+        // mt_ThreadedMTEntry thread never races with MTDeviceStop during power transitions.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stop()
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             guard let self, self.gestureMode != .off else { return }
-            self.restart()
+            self.scheduleRestart(delay: 1.0)
         }
     }
 
     deinit {
         shutdown()
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+        }
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -185,9 +202,15 @@ final class TrackpadGestureManager {
         if let sym = dlsym(handle, "MTDeviceStop") {
             fnDeviceStop = unsafeBitCast(sym, to: MTDeviceStopFn.self)
         }
+        if let sym = dlsym(handle, "MTDeviceIsRunning") {
+            fnDeviceIsRunning = unsafeBitCast(sym, to: MTDeviceIsRunningFn.self)
+        }
     }
 
     func start() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         lock.lock()
         let shouldStart = !isRunning && !_isShuttingDown && _gestureMode != .off
         lock.unlock()
@@ -299,7 +322,13 @@ final class TrackpadGestureManager {
         return isTrackingMatchingPinch || (ProcessInfo.processInfo.systemUptime < suppressSystemGestureUntil)
     }
 
-    func stop() {
+    func stop(isShutdown: Bool = false) {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
+        pendingRestartWorkItem?.cancel()
+        pendingRestartWorkItem = nil
+
         lock.lock()
         let activeDevices = devices
         let retainedList = deviceListRef
@@ -314,11 +343,27 @@ final class TrackpadGestureManager {
         suppressSystemGestureUntil = 0
         lock.unlock()
 
-        for dev in activeDevices {
-            fnUnregisterCallback?(dev, multitouchFrameCallback)
-            fnDeviceStop?(dev)
+        // Keep retainedList alive across unregister/stop (Swift -O can optimize away `_ = retainedList`
+        // before the loop, causing mt_ThreadedMTEntry to release the last MTDevice ref concurrently
+        // with MTDeviceStop and double-free its internal CFMachPort).
+        withExtendedLifetime(retainedList) {
+            for dev in activeDevices {
+                fnUnregisterCallback?(dev, multitouchFrameCallback)
+                let stillRunning = fnDeviceIsRunning.map { $0(dev) != 0 } ?? true
+                if stillRunning {
+                    fnDeviceStop?(dev)
+                }
+            }
         }
-        _ = retainedList
+
+        // Defer final CFArray release briefly so any exiting mt_ThreadedMTEntry worker thread
+        // drops its internal retain before the device's retain count reaches zero.
+        if !isShutdown, let retainedList {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                withExtendedLifetime(retainedList) {}
+            }
+        }
+
         removeEventTap()
     }
 
@@ -332,14 +377,22 @@ final class TrackpadGestureManager {
         isTrackingMatchingPinch = false
         suppressSystemGestureUntil = 0
         lock.unlock()
-        stop()
+        stop(isShutdown: true)
     }
 
     func restart() {
+        scheduleRestart(delay: 0.5)
+    }
+
+    private func scheduleRestart(delay: TimeInterval) {
+        lifecycleLock.lock()
         stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        let work = DispatchWorkItem { [weak self] in
             self?.start()
         }
+        pendingRestartWorkItem = work
+        lifecycleLock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Ultra-low-power fast path for 0–2 finger frames (normal cursor/scroll use).
