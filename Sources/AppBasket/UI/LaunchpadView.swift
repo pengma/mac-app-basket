@@ -132,11 +132,13 @@ struct LaunchpadView: View {
                         .opacity(state.isAppearing ? 1.0 : 0.0)
                         .animation(.easeOut(duration: 0.36), value: state.isAppearing)
                         .onTapGesture { handleBackdropTap() }
+                        .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
                 } else {
                     Color.black.opacity(0.001)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
+                        .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
                 }
 
                 // Main Surface (Fullscreen vs Floating Liquid Glass Window)
@@ -307,6 +309,14 @@ struct LaunchpadView: View {
         }
     }
 
+    private func handleEmptyAreaLongPress() {
+        guard !hasActiveModal, !state.isJiggleMode else { return }
+        dragState.endDrag()
+        withAnimation(.easeInOut(duration: 0.16)) {
+            state.isJiggleMode = true
+        }
+    }
+
     private func openCreateFolderModalForSelection() {
         let apps = state.selectedAppPathsForFolder.compactMap { store.app(withBundlePath: $0) }
         guard !apps.isEmpty else { return }
@@ -379,6 +389,7 @@ struct LaunchpadView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { handleBackdropTap() }
+                .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
         )
     }
 
@@ -504,6 +515,9 @@ struct LaunchpadView: View {
                     if state.isJiggleMode || hasActiveModal {
                         handleBackdropTap()
                     }
+                }
+                .onLongPressGesture(minimumDuration: 0.45) {
+                    handleEmptyAreaLongPress()
                 }
         )
     }
@@ -805,6 +819,9 @@ struct LaunchpadView: View {
                                     .onTapGesture {
                                         handleGridEmptySpaceTap()
                                     }
+                                    .onLongPressGesture(minimumDuration: 0.45) {
+                                        handleEmptyAreaLongPress()
+                                    }
 
                                 LazyVGrid(columns: columns, spacing: rowSpacing) {
                                     ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
@@ -867,6 +884,9 @@ struct LaunchpadView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         handleGridEmptySpaceTap()
+                    }
+                    .onLongPressGesture(minimumDuration: 0.45) {
+                        handleEmptyAreaLongPress()
                     }
 
                 LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
@@ -1026,52 +1046,64 @@ struct LaunchpadView: View {
                 }
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
-                        ForEach(Array(matches.enumerated()), id: \.element.id) { idx, app in
-                            GridEntryTile(
-                                entry: .app(app),
-                                store: store,
-                                currentPage: nil,
-                                iconSize: iconSize,
-                                isWindowMode: isWindowMode,
-                                isJiggleMode: state.isJiggleMode,
-                                isSelectedForFolder: state.selectedAppPathsForFolder.contains(app.bundlePath),
-                                jigglePhase: idx % 2 == 0 ? 1.0 : -1.0,
-                                dragState: nil,
-                                onTap: {
-                                    if state.isJiggleMode {
-                                        state.toggleSelectionForFolder(bundlePath: app.bundlePath)
-                                    } else {
-                                        onLaunchApp(app)
-                                    }
-                                },
-                                onLongPress: {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        state.isJiggleMode = true
-                                        if !state.selectedAppPathsForFolder.contains(app.bundlePath) {
-                                            state.selectedAppPathsForFolder.append(app.bundlePath)
+                    ZStack(alignment: .top) {
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: 520)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                handleGridEmptySpaceTap()
+                            }
+                            .onLongPressGesture(minimumDuration: 0.45) {
+                                handleEmptyAreaLongPress()
+                            }
+
+                        LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, app in
+                                GridEntryTile(
+                                    entry: .app(app),
+                                    store: store,
+                                    currentPage: nil,
+                                    iconSize: iconSize,
+                                    isWindowMode: isWindowMode,
+                                    isJiggleMode: state.isJiggleMode,
+                                    isSelectedForFolder: state.selectedAppPathsForFolder.contains(app.bundlePath),
+                                    jigglePhase: idx % 2 == 0 ? 1.0 : -1.0,
+                                    dragState: nil,
+                                    onTap: {
+                                        if state.isJiggleMode {
+                                            state.toggleSelectionForFolder(bundlePath: app.bundlePath)
+                                        } else {
+                                            onLaunchApp(app)
                                         }
+                                    },
+                                    onLongPress: {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            state.isJiggleMode = true
+                                            if !state.selectedAppPathsForFolder.contains(app.bundlePath) {
+                                                state.selectedAppPathsForFolder.append(app.bundlePath)
+                                            }
+                                        }
+                                    },
+                                    onDismissOverlay: onDismiss,
+                                    onRequestRename: { a in
+                                        renameState.text = store.displayName(for: a)
+                                        state.renamingApp = a
+                                    },
+                                    onRequestRenameFolder: { _ in },
+                                    onRequestCreateFolderWithApp: { a in
+                                        renameState.text = L10n.newFolder
+                                        state.creatingFolderApps = [a]
+                                    },
+                                    onRequestUninstall: { a in
+                                        state.uninstallingApp = a
                                     }
-                                },
-                                onDismissOverlay: onDismiss,
-                                onRequestRename: { a in
-                                    renameState.text = store.displayName(for: a)
-                                    state.renamingApp = a
-                                },
-                                onRequestRenameFolder: { _ in },
-                                onRequestCreateFolderWithApp: { a in
-                                    renameState.text = L10n.newFolder
-                                    state.creatingFolderApps = [a]
-                                },
-                                onRequestUninstall: { a in
-                                    state.uninstallingApp = a
-                                }
-                            )
+                                )
+                            }
                         }
+                        .padding(.horizontal, isWindowMode ? 28 : 72)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: isWindowMode ? .infinity : 1280)
                     }
-                    .padding(.horizontal, isWindowMode ? 28 : 72)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: isWindowMode ? .infinity : 1280)
                 }
             }
         }
@@ -2366,6 +2398,13 @@ private struct FolderModalView: View {
                                     state.isJiggleMode = false
                                     state.selectedAppPathsForFolder = []
                                 }
+                            }
+                        }
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            guard !state.isJiggleMode else { return }
+                            dragState.endDrag()
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                state.isJiggleMode = true
                             }
                         }
 
