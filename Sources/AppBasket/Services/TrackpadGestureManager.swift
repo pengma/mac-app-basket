@@ -122,6 +122,7 @@ final class TrackpadGestureManager {
     }
 
     private var frameworkHandle: UnsafeMutableRawPointer?
+    private var deviceListRef: CFArray?
     private var devices: [UnsafeMutableRawPointer] = []
     private var isRunning = false
     private var eventTap: CFMachPort?
@@ -210,6 +211,7 @@ final class TrackpadGestureManager {
             }
         }
         lock.lock()
+        deviceListRef = cfArray
         devices = startedDevices
         isRunning = !devices.isEmpty
         lock.unlock()
@@ -300,7 +302,9 @@ final class TrackpadGestureManager {
     func stop() {
         lock.lock()
         let activeDevices = devices
+        let retainedList = deviceListRef
         devices.removeAll()
+        deviceListRef = nil
         isRunning = false
         maxSpread = 0
         minSpread = 999
@@ -314,6 +318,7 @@ final class TrackpadGestureManager {
             fnUnregisterCallback?(dev, multitouchFrameCallback)
             fnDeviceStop?(dev)
         }
+        _ = retainedList
         removeEventTap()
     }
 

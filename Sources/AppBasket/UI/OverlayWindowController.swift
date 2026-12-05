@@ -138,6 +138,7 @@ final class OverlayWindowController {
     private var isVisible = false
     private var showGeneration: Int = 0
     private var screenshotMonitorTimer: Timer?
+    private var screenshotMonitorIdleTicks: Int = 0
 
     private init() {
         setupScreenshotVisibilityObservers()
@@ -230,6 +231,7 @@ final class OverlayWindowController {
 
     private func startScreenshotMonitorTimer() {
         screenshotMonitorTimer?.invalidate()
+        screenshotMonitorIdleTicks = 0
         screenshotMonitorTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -238,11 +240,20 @@ final class OverlayWindowController {
                     return
                 }
                 let hasScreenshotProcess = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty
-                if !hasScreenshotProcess && NSApp.isActive {
+                if hasScreenshotProcess {
+                    self.screenshotMonitorIdleTicks = 0
+                    self.adjustLevelForScreenshotUI()
+                } else if NSApp.isActive {
                     self.stopScreenshotMonitorTimer()
                     self.syncPanelAppearance()
                 } else {
-                    self.adjustLevelForScreenshotUI()
+                    // App is inactive without screencaptureui running; stop polling after a short grace window
+                    self.screenshotMonitorIdleTicks += 1
+                    if self.screenshotMonitorIdleTicks >= 40 {
+                        self.stopScreenshotMonitorTimer()
+                    } else {
+                        self.adjustLevelForScreenshotUI()
+                    }
                 }
             }
         }
@@ -251,6 +262,7 @@ final class OverlayWindowController {
     private func stopScreenshotMonitorTimer() {
         screenshotMonitorTimer?.invalidate()
         screenshotMonitorTimer = nil
+        screenshotMonitorIdleTicks = 0
     }
 
     /// Ensures macOS Screenshot HUD, post-capture floating thumbnail, AND the QuickLook/Markup editor
@@ -414,6 +426,7 @@ final class OverlayWindowController {
 
     func hide() {
         guard isVisible, let panel else { return }
+        stopScreenshotMonitorTimer()
         showGeneration &+= 1
         isVisible = false
         onVisibilityChanged?(false)
@@ -442,6 +455,7 @@ final class OverlayWindowController {
 
     /// Synchronous, animation-free teardown for crash-safe app quit & restart.
     func hideImmediately() {
+        stopScreenshotMonitorTimer()
         isVisible = false
         state.isAppearing = false
         panel?.orderOut(nil)
@@ -571,8 +585,12 @@ final class OverlayWindowController {
     func stepPage(delta: Int) {
         guard canNavigatePages else { return }
         let total = LayoutStore.shared.displayedPages().count
-        guard total > 1 else { return }
-        let next = min(max(0, state.currentPage + delta), total - 1)
+        guard total > 1 else {
+            state.currentPage = 0
+            return
+        }
+        let clampedCurrent = min(max(0, state.currentPage), total - 1)
+        let next = min(max(0, clampedCurrent + delta), total - 1)
         if next != state.currentPage {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.94)) {
                 state.currentPage = next
@@ -593,7 +611,15 @@ final class OverlayWindowController {
     private func handleHorizontalScrollEvent(_ event: NSEvent) {
         guard canNavigatePages else { return }
         let total = LayoutStore.shared.displayedPages().count
-        guard total > 1 else { return }
+        guard total > 1 else {
+            state.currentPage = 0
+            return
+        }
+        if state.currentPage >= total {
+            state.currentPage = total - 1
+        } else if state.currentPage < 0 {
+            state.currentPage = 0
+        }
 
         // Completely ignore momentum / inertia tail after fingers lift so it never double-skips pages
         if !event.momentumPhase.isEmpty {

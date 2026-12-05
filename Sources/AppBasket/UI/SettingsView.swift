@@ -39,7 +39,6 @@ final class SettingsNavigationState: ObservableObject {
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
-    @Published var launchAtLogin: Bool = false
     @Published var statusMessage: String?
 }
 
@@ -47,6 +46,7 @@ struct SettingsView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var permManager = PermissionManager.shared
     @ObservedObject var nav = SettingsNavigationState.shared
+    @ObservedObject var overlayState = OverlayWindowController.shared.state
     @StateObject private var vm = SettingsViewModel()
     let onOpenPermissionGuide: () -> Void
     let onUpdateMenuBarIcon: () -> Void
@@ -102,7 +102,7 @@ struct SettingsView: View {
         .frame(width: 500, height: 520)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            vm.launchAtLogin = SMAppService.mainApp.status == .enabled
+            overlayState.launchAtLogin = (SMAppService.mainApp.status == .enabled)
             permManager.refresh()
         }
     }
@@ -112,10 +112,10 @@ struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section(L10n.sectionStartup) {
-                Toggle(L10n.launchAtLogin, isOn: $vm.launchAtLogin)
-                    .onChange(of: vm.launchAtLogin) { _, enabled in
-                        updateLaunchAtLogin(enabled)
-                    }
+                Toggle(L10n.launchAtLogin, isOn: Binding(
+                    get: { overlayState.launchAtLogin },
+                    set: { updateLaunchAtLogin($0) }
+                ))
 
                 Picker(L10n.globalShortcut, selection: $store.config.shortcutOption) {
                     ForEach(ShortcutOption.allCases) { option in
@@ -416,6 +416,11 @@ struct SettingsView: View {
     }
 
     private func updateLaunchAtLogin(_ enabled: Bool) {
+        let current = (SMAppService.mainApp.status == .enabled)
+        guard enabled != current else {
+            overlayState.launchAtLogin = current
+            return
+        }
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -423,10 +428,9 @@ struct SettingsView: View {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            vm.launchAtLogin = SMAppService.mainApp.status == .enabled
             showTransientStatus(L10n.statusLoginItemNote)
         }
-        OverlayWindowController.shared.state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        overlayState.launchAtLogin = (SMAppService.mainApp.status == .enabled)
     }
 
     private func showTransientStatus(_ msg: String) {

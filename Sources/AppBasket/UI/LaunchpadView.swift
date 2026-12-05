@@ -13,12 +13,25 @@ private enum DropIntent: Equatable {
 private final class LaunchpadDragState: ObservableObject {
     static let shared = LaunchpadDragState()
     var draggedEntryID: String? = nil
+    var draggedFolderApp: (app: AppItem, folderID: UUID)? = nil
+    var pendingEdgeFlipWorkItem: DispatchWorkItem? = nil
     @Published var isDragging: Bool = false
     @Published var activeDropTargetID: String? = nil
     @Published var activeDropIntent: DropIntent = .none
 
     func beginDrag(_ id: String) {
+        cancelEdgeFlip()
         draggedEntryID = id
+        draggedFolderApp = nil
+        if !isDragging { isDragging = true }
+        if activeDropTargetID != nil { activeDropTargetID = nil }
+        if activeDropIntent != .none { activeDropIntent = .none }
+    }
+
+    func beginFolderAppDrag(_ app: AppItem, folderID: UUID) {
+        cancelEdgeFlip()
+        draggedFolderApp = (app, folderID)
+        draggedEntryID = "app:\(app.bundlePath)"
         if !isDragging { isDragging = true }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
@@ -36,8 +49,15 @@ private final class LaunchpadDragState: ObservableObject {
         activeDropIntent = .none
     }
 
+    func cancelEdgeFlip() {
+        pendingEdgeFlipWorkItem?.cancel()
+        pendingEdgeFlipWorkItem = nil
+    }
+
     func endDrag() {
+        cancelEdgeFlip()
         draggedEntryID = nil
+        draggedFolderApp = nil
         if isDragging { isDragging = false }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
@@ -151,13 +171,32 @@ struct LaunchpadView: View {
                 .blur(radius: hasActiveModal ? 10 : 0)
                 .allowsHitTesting(!hasActiveModal)
 
-                // Folder Modal Overlay
+                // Folder Modal Overlay + Outside Drag-Out Drop Catcher
                 if let folderID = state.openFolderID,
                    let folder = store.folder(withID: folderID) {
+                    Color.black.opacity(0.001)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            handleBackdropTap()
+                        }
+                        .onDrop(
+                            of: [.text],
+                            delegate: FolderOutsideDropDelegate(
+                                folderID: folder.id,
+                                currentPage: state.currentPage,
+                                dragState: dragState,
+                                store: store,
+                                state: state
+                            )
+                        )
+                        .zIndex(9)
+
                     FolderModalView(
                         folder: folder,
                         store: store,
                         state: state,
+                        dragState: dragState,
                         currentPage: state.currentPage,
                         onClose: {
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
@@ -226,6 +265,11 @@ struct LaunchpadView: View {
         }
         .onAppear {
             isSearchFocused = true
+        }
+        .onChange(of: state.isAppearing) { _, appearing in
+            if !appearing {
+                dragState.endDrag()
+            }
         }
     }
 
@@ -1365,18 +1409,26 @@ struct LaunchpadView: View {
         guard !urls.isEmpty else { return }
         let appBundleStdPath = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
         let includesAppBundle = urls.contains { $0.standardizedFileURL.path == appBundleStdPath }
+        let store = self.store
+        let state = self.state
 
-        switch AppActionService.uninstallItems(urls, app: app) {
-        case .success:
-            if includesAppBundle {
-                store.removeAppPermanently(bundlePath: app.bundlePath)
-                if let openID = state.openFolderID, store.folder(withID: openID) == nil {
-                    state.openFolderID = nil
-                    state.autoFocusFolderTitle = false
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = AppActionService.uninstallItems(urls, app: app)
+            let bundleStillExists = FileManager.default.fileExists(atPath: app.bundlePath)
+            DispatchQueue.main.async {
+                // Always remove the app from the grid if its main .app bundle was trashed,
+                // even when a secondary cache/support file encountered a permission error.
+                if includesAppBundle && !bundleStillExists {
+                    store.removeAppPermanently(bundlePath: app.bundlePath)
+                    if let openID = state.openFolderID, store.folder(withID: openID) == nil {
+                        state.openFolderID = nil
+                        state.autoFocusFolderTitle = false
+                    }
+                }
+                if case .failure = result {
+                    state.uninstallPermissionErrorApp = app
                 }
             }
-        case .failure:
-            state.uninstallPermissionErrorApp = app
         }
     }
 }
@@ -1902,8 +1954,9 @@ private struct PageEdgeDropDelegate: DropDelegate {
 
     func dropEntered(info: DropInfo) {
         guard dragState.draggedEntryID != nil else { return }
+        dragState.cancelEdgeFlip()
         let pageToSwitch = targetPage
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [state, dragState, store] in
+        let work = DispatchWorkItem { [state, dragState, store] in
             guard dragState.draggedEntryID != nil else { return }
             let maxPage = max(0, store.displayedPages().count - 1)
             let clamped = min(max(0, pageToSwitch), maxPage)
@@ -1913,6 +1966,12 @@ private struct PageEdgeDropDelegate: DropDelegate {
                 }
             }
         }
+        dragState.pendingEdgeFlipWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    func dropExited(info: DropInfo) {
+        dragState.cancelEdgeFlip()
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -1943,10 +2002,274 @@ private final class FolderEditState: ObservableObject {
     @Published var isEditingTitle = false
 }
 
+/// Handles dragging an app from inside an open folder out onto the blurred backdrop.
+/// As soon as the dragged app leaves the folder card, it pops out onto the current page
+/// and seamlessly transitions into a normal grid drag so the user can drop it anywhere.
+private struct FolderOutsideDropDelegate: DropDelegate {
+    let folderID: UUID
+    let currentPage: Int
+    let dragState: LaunchpadDragState
+    let store: LayoutStore
+    let state: OverlayState
+
+    private func extractAppOutOfFolder() {
+        guard let dragged = dragState.draggedFolderApp, dragged.folderID == folderID else { return }
+        dragState.draggedFolderApp = nil
+        dragState.draggedEntryID = "app:\(dragged.app.bundlePath)"
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            store.removeAppFromFolder(app: dragged.app, folderID: folderID, preferredPage: currentPage)
+            state.openFolderID = nil
+            state.autoFocusFolderTitle = false
+        }
+    }
+
+    func dropEntered(info: DropInfo) {
+        extractAppOutOfFolder()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard dragState.draggedEntryID != nil else { return DropProposal(operation: .forbidden) }
+        extractAppOutOfFolder()
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        extractAppOutOfFolder()
+        dragState.endDrag()
+        return true
+    }
+}
+
+/// Handles reordering apps inside an open folder via drag-and-drop.
+private struct FolderInnerDropDelegate: DropDelegate {
+    let targetApp: AppItem
+    let folderID: UUID
+    let dragState: LaunchpadDragState
+    let store: LayoutStore
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged = dragState.draggedFolderApp,
+              dragged.folderID == folderID,
+              dragged.app.bundlePath != targetApp.bundlePath else { return }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+            store.reorderAppInFolder(
+                sourceBundlePath: dragged.app.bundlePath,
+                targetBundlePath: targetApp.bundlePath,
+                folderID: folderID
+            )
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard dragState.draggedFolderApp != nil else { return DropProposal(operation: .forbidden) }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragState.endDrag()
+        return true
+    }
+}
+
+/// Absorbs drags over empty space inside the open folder card so they never fall through
+/// to FolderOutsideDropDelegate behind the modal, and cleanly resets drag state on drop.
+private struct FolderCardInnerBackgroundDropDelegate: DropDelegate {
+    let dragState: LaunchpadDragState
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard dragState.draggedFolderApp != nil else { return DropProposal(operation: .forbidden) }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragState.endDrag()
+        return true
+    }
+}
+
+private struct FolderAppTile: View {
+    let app: AppItem
+    let folder: FolderItem
+    @ObservedObject var store: LayoutStore
+    let isJiggleMode: Bool
+    let jigglePhase: Double
+    let currentPage: Int
+    let dragState: LaunchpadDragState
+    let onClose: () -> Void
+    let onDismissOverlay: () -> Void
+    let onLaunchApp: (AppItem) -> Void
+    let onLongPress: () -> Void
+    let onRequestRename: (AppItem) -> Void
+    let onRequestUninstall: (AppItem) -> Void
+
+    @StateObject private var visual = TileVisualState()
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 78, height: 78)
+                    .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+                    .scaleEffect(visual.isHovering && !isJiggleMode ? 1.05 : 1.0)
+                    .animation(.easeOut(duration: 0.14), value: visual.isHovering)
+
+                if isJiggleMode && AppActionService.isUninstallable(app) {
+                    Button {
+                        onRequestUninstall(app)
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white.opacity(0.92))
+                                .frame(width: 22, height: 22)
+                                .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.black.opacity(0.8))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: -6, y: -6)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .rotationEffect(.degrees(isJiggleMode ? visual.jiggleAngle : 0))
+
+            Text(store.displayName(for: app))
+                .font(.system(size: 13))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 112)
+        }
+        .padding(6)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            visual.isHovering = hovering
+            if hovering, dragState.isDragging, NSEvent.pressedMouseButtons == 0 {
+                dragState.endDrag()
+            }
+        }
+        .onTapGesture {
+            dragState.endDrag()
+            if !isJiggleMode {
+                onLaunchApp(app)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            onLongPress()
+        }
+        .onDrag {
+            dragState.beginFolderAppDrag(app, folderID: folder.id)
+            return NSItemProvider(object: "app:\(app.bundlePath)" as NSString)
+        }
+        .onDrop(
+            of: [.text],
+            delegate: FolderInnerDropDelegate(
+                targetApp: app,
+                folderID: folder.id,
+                dragState: dragState,
+                store: store
+            )
+        )
+        .contextMenu {
+            Button(L10n.open) { onLaunchApp(app) }
+            Button(L10n.showInFinder) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.bundlePath)])
+                onClose()
+                onDismissOverlay()
+            }
+            Button(L10n.addToDock) {
+                AppActionService.addToDock(app)
+            }
+            .disabled(AppActionService.isInDock(app))
+
+            Divider()
+
+            Menu(L10n.moveTo) {
+                Button(L10n.removeFromFolder) {
+                    store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: currentPage)
+                    if folder.apps.count <= 2 {
+                        onClose()
+                    }
+                }
+                Divider()
+                ForEach(0..<store.pages.count, id: \.self) { pageIdx in
+                    Button(L10n.pageTitle(pageIdx + 1)) {
+                        store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: pageIdx)
+                        if folder.apps.count <= 2 {
+                            onClose()
+                        }
+                    }
+                }
+                let otherFolders = store.allFolders().filter { $0.id != folder.id }
+                if !otherFolders.isEmpty {
+                    Divider()
+                    ForEach(otherFolders) { target in
+                        Button(target.name) {
+                            store.moveApp(app, toFolder: target.id)
+                            if folder.apps.count <= 2 {
+                                onClose()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(L10n.hide) {
+                store.hideApp(app)
+                if folder.apps.count <= 2 {
+                    onClose()
+                }
+            }
+
+            Divider()
+
+            Button(L10n.getInfo) {
+                AppActionService.showGetInfo(app)
+                onClose()
+                onDismissOverlay()
+            }
+            Button(L10n.rename) {
+                onRequestRename(app)
+            }
+
+            Divider()
+
+            Button(L10n.uninstall, role: .destructive) {
+                onRequestUninstall(app)
+            }
+            .disabled(!AppActionService.isUninstallable(app))
+        }
+        .onChange(of: isJiggleMode) { _, active in
+            updateJiggleAnimation(active)
+        }
+        .onAppear {
+            updateJiggleAnimation(isJiggleMode)
+        }
+    }
+
+    private func updateJiggleAnimation(_ active: Bool) {
+        if active {
+            visual.jiggleAngle = -2.2 * jigglePhase
+            withAnimation(.easeInOut(duration: 0.13).repeatForever(autoreverses: true)) {
+                visual.jiggleAngle = 2.2 * jigglePhase
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.12)) {
+                visual.jiggleAngle = 0
+            }
+        }
+    }
+}
+
 private struct FolderModalView: View {
     let folder: FolderItem
     @ObservedObject var store: LayoutStore
     @ObservedObject var state: OverlayState
+    let dragState: LaunchpadDragState
     let currentPage: Int
     let onClose: () -> Void
     let onDismissOverlay: () -> Void
@@ -1959,179 +2282,120 @@ private struct FolderModalView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            if editState.isEditingTitle {
-                HStack(spacing: 8) {
-                    TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .focused($isTitleFocused)
-                        .onSubmit {
+            ZStack {
+                if editState.isEditingTitle {
+                    HStack(spacing: 8) {
+                        TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .focused($isTitleFocused)
+                            .onSubmit {
+                                commitFolderName()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.white.opacity(0.18))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
+                                    )
+                            )
+                            .frame(width: 260)
+
+                        Button(L10n.done) {
                             commitFolderName()
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.white.opacity(0.18))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
-                                )
-                        )
-                        .frame(width: 260)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                } else {
+                    Button {
+                        editState.folderName = folder.name
+                        editState.isEditingTitle = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            isTitleFocused = true
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(folder.name)
+                                .font(.system(size: 24, weight: .semibold))
+                                .foregroundColor(.white)
+                            Image(systemName: "pencil")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white.opacity(0.6))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
 
-                    Button(L10n.done) {
-                        commitFolderName()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-            } else {
-                Button {
-                    editState.folderName = folder.name
-                    editState.isEditingTitle = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        isTitleFocused = true
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(folder.name)
-                            .font(.system(size: 24, weight: .semibold))
-                            .foregroundColor(.white)
-                        Image(systemName: "pencil")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.white.opacity(0.6))
+                if state.isJiggleMode {
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                state.isJiggleMode = false
+                                state.selectedAppPathsForFolder = []
+                            }
+                        } label: {
+                            Text(L10n.done)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Color.accentColor)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .buttonStyle(.plain)
             }
+            .frame(maxWidth: 960)
 
             ScrollView {
-                let columns = Array(repeating: GridItem(.flexible(minimum: 100, maximum: 124), spacing: 16), count: 7)
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
-                    ForEach(folder.apps) { app in
-                        VStack(spacing: 8) {
-                            ZStack(alignment: .topLeading) {
-                                Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 78, height: 78)
-                                    .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
-
-                                if state.isJiggleMode && AppActionService.isUninstallable(app) {
-                                    Button {
-                                        onRequestUninstall(app)
-                                    } label: {
-                                        ZStack {
-                                            Circle()
-                                                .fill(Color.white.opacity(0.92))
-                                                .frame(width: 22, height: 22)
-                                                .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundColor(.black.opacity(0.8))
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .offset(x: -6, y: -6)
-                                }
-                            }
-
-                            Text(store.displayName(for: app))
-                                .font(.system(size: 13))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: 112)
-                        }
-                        .padding(6)
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, minHeight: 410)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if !state.isJiggleMode {
-                                onLaunchApp(app)
+                            if state.isJiggleMode {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    state.isJiggleMode = false
+                                    state.selectedAppPathsForFolder = []
+                                }
                             }
                         }
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                state.isJiggleMode = true
-                            }
-                        }
-                        .contextMenu {
-                            Button(L10n.open) { onLaunchApp(app) }
-                            Button(L10n.showInFinder) {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.bundlePath)])
-                                onClose()
-                                onDismissOverlay()
-                            }
-                            Button(L10n.addToDock) {
-                                AppActionService.addToDock(app)
-                            }
-                            .disabled(AppActionService.isInDock(app))
 
-                            Divider()
-
-                            Menu(L10n.moveTo) {
-                                Button(L10n.removeFromFolder) {
-                                    store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: currentPage)
-                                    if folder.apps.count <= 2 {
-                                        onClose()
+                    let columns = [GridItem(.adaptive(minimum: 100, maximum: 124), spacing: 14)]
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+                        ForEach(Array(folder.apps.enumerated()), id: \.element.id) { idx, app in
+                            FolderAppTile(
+                                app: app,
+                                folder: folder,
+                                store: store,
+                                isJiggleMode: state.isJiggleMode,
+                                jigglePhase: idx % 2 == 0 ? 1.0 : -1.0,
+                                currentPage: currentPage,
+                                dragState: dragState,
+                                onClose: onClose,
+                                onDismissOverlay: onDismissOverlay,
+                                onLaunchApp: onLaunchApp,
+                                onLongPress: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        state.isJiggleMode = true
                                     }
-                                }
-                                Divider()
-                                ForEach(0..<store.pages.count, id: \.self) { pageIdx in
-                                    Button(L10n.pageTitle(pageIdx + 1)) {
-                                        store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: pageIdx)
-                                        if folder.apps.count <= 2 {
-                                            onClose()
-                                        }
-                                    }
-                                }
-                                let otherFolders = store.allFolders().filter { $0.id != folder.id }
-                                if !otherFolders.isEmpty {
-                                    Divider()
-                                    ForEach(otherFolders) { target in
-                                        Button(target.name) {
-                                            store.moveApp(app, toFolder: target.id)
-                                            if folder.apps.count <= 2 {
-                                                onClose()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Button(L10n.hide) {
-                                store.hideApp(app)
-                                if folder.apps.count <= 2 {
-                                    onClose()
-                                }
-                            }
-
-                            Divider()
-
-                            Button(L10n.getInfo) {
-                                AppActionService.showGetInfo(app)
-                                onClose()
-                                onDismissOverlay()
-                            }
-                            Button(L10n.rename) {
-                                onRequestRename(app)
-                            }
-
-                            Divider()
-
-                            Button(L10n.uninstall, role: .destructive) {
-                                onRequestUninstall(app)
-                            }
-                            .disabled(!AppActionService.isUninstallable(app))
+                                },
+                                onRequestRename: onRequestRename,
+                                onRequestUninstall: onRequestUninstall
+                            )
                         }
                     }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 24)
                 }
-                .padding(.horizontal, 26)
-                .padding(.vertical, 24)
             }
             .frame(maxWidth: 960, maxHeight: 460)
             .background(
@@ -2150,6 +2414,10 @@ private struct FolderModalView: View {
                     .stroke(Color.white.opacity(0.22), lineWidth: 0.9)
             )
             .shadow(color: .black.opacity(0.34), radius: 32, y: 12)
+            .onDrop(
+                of: [.text],
+                delegate: FolderCardInnerBackgroundDropDelegate(dragState: dragState)
+            )
         }
         .padding(.horizontal, 40)
         .onAppear {

@@ -432,40 +432,7 @@ final class LayoutStore: ObservableObject {
             }
         }
 
-        // Always keep System Settings (priorityRank == 4) at the last slot of Page 1
-        var pinnedSettings: GridEntry?
-        for idx in updatedPages.indices {
-            if pinnedSettings == nil, let foundIdx = updatedPages[idx].firstIndex(where: { PinyinSort.isSystemSettings($0) }) {
-                pinnedSettings = updatedPages[idx].remove(at: foundIdx)
-            }
-        }
         updatedPages = updatedPages.filter { !$0.isEmpty }
-        if let settings = pinnedSettings {
-            if updatedPages.isEmpty {
-                updatedPages = [[settings]]
-            } else if updatedPages[0].count < capacity {
-                updatedPages[0].append(settings)
-            } else {
-                let displaced = updatedPages[0].removeLast()
-                updatedPages[0].append(settings)
-                if updatedPages.count > 1 {
-                    updatedPages[1].insert(displaced, at: 0)
-                } else {
-                    updatedPages.append([displaced])
-                }
-                var p = 1
-                while p < updatedPages.count && updatedPages[p].count > capacity {
-                    let overflow = updatedPages[p].removeLast()
-                    if p + 1 < updatedPages.count {
-                        updatedPages[p + 1].insert(overflow, at: 0)
-                    } else {
-                        updatedPages.append([overflow])
-                    }
-                    p += 1
-                }
-            }
-        }
-
         if updatedPages.isEmpty {
             updatedPages = [[]]
         }
@@ -595,6 +562,10 @@ final class LayoutStore: ObservableObject {
     }
 
     func moveApp(_ app: AppItem, toFolder targetFolderID: UUID) {
+        if config.sortOption != .custom {
+            pages = displayedPages()
+            config.sortOption = .custom
+        }
         guard let targetFolder = folder(withID: targetFolderID),
               !targetFolder.apps.contains(where: { $0.bundlePath == app.bundlePath }) else { return }
 
@@ -737,7 +708,28 @@ final class LayoutStore: ObservableObject {
         }
     }
 
+    func reorderAppInFolder(sourceBundlePath: String, targetBundlePath: String, folderID: UUID) {
+        guard sourceBundlePath != targetBundlePath else { return }
+        for pIdx in pages.indices {
+            for eIdx in pages[pIdx].indices {
+                if case .folder(var folder) = pages[pIdx][eIdx], folder.id == folderID {
+                    guard let srcIdx = folder.apps.firstIndex(where: { $0.bundlePath == sourceBundlePath }),
+                          let dstIdx = folder.apps.firstIndex(where: { $0.bundlePath == targetBundlePath }) else { return }
+                    let app = folder.apps.remove(at: srcIdx)
+                    folder.apps.insert(app, at: dstIdx)
+                    pages[pIdx][eIdx] = .folder(folder)
+                    saveLayout()
+                    return
+                }
+            }
+        }
+    }
+
     func removeAppFromFolder(app: AppItem, folderID: UUID, preferredPage: Int) {
+        if config.sortOption != .custom {
+            pages = displayedPages()
+            config.sortOption = .custom
+        }
         for pIdx in pages.indices {
             for eIdx in pages[pIdx].indices {
                 if case .folder(var folder) = pages[pIdx][eIdx], folder.id == folderID {
@@ -750,6 +742,7 @@ final class LayoutStore: ObservableObject {
                         pages[pIdx][eIdx] = .folder(folder)
                     }
 
+                    if pages.isEmpty { pages = [[]] }
                     let targetPage = min(max(0, preferredPage), pages.count - 1)
                     let cap = config.gridDensity.pageCapacity
                     if pages[targetPage].count < cap {

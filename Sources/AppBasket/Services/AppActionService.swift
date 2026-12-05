@@ -84,7 +84,12 @@ enum AppActionService {
 
         func matchesApp(_ entryName: String) -> Bool {
             let lower = entryName.lowercased()
-            if !bundleID.isEmpty && (lower == bundleID || lower.hasPrefix(bundleID + ".") || lower.contains(bundleID)) {
+            if !bundleID.isEmpty && (
+                lower == bundleID
+                || lower.hasPrefix(bundleID + ".")
+                || lower.hasPrefix(bundleID + "-")
+                || lower.hasSuffix("." + bundleID)
+            ) {
                 return true
             }
             if rawName.count >= 4 && (lower == rawName || lower == rawName + ".plist") {
@@ -173,20 +178,26 @@ enum AppActionService {
         return formatter.string(fromByteCount: bytes)
     }
 
+    private static func normalizedDockPath(from urlString: String) -> String? {
+        if urlString.hasPrefix("file://") {
+            return URL(string: urlString)?.standardizedFileURL.path
+        }
+        return URL(fileURLWithPath: urlString).standardizedFileURL.path
+    }
+
     /// Checks whether the app is currently pinned in the Dock.
     static func isInDock(_ app: AppItem) -> Bool {
         guard let dockDefaults = UserDefaults(suiteName: "com.apple.dock"),
               let persistentApps = dockDefaults.array(forKey: "persistent-apps") as? [[String: Any]] else {
             return false
         }
-        let targetURL = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
+        let targetPath = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
         for item in persistentApps {
             if let tileData = item["tile-data"] as? [String: Any],
                let fileData = tileData["file-data"] as? [String: Any],
                let urlString = fileData["_CFURLString"] as? String,
-               let url = URL(string: urlString) {
-                let normalized = url.standardizedFileURL.path
-                if normalized == targetURL || normalized == targetURL + "/" {
+               let normalized = normalizedDockPath(from: urlString) {
+                if normalized == targetPath || normalized == targetPath + "/" {
                     return true
                 }
             }
@@ -239,9 +250,9 @@ enum AppActionService {
             }
             if let fileData = tileData["file-data"] as? [String: Any],
                let urlString = fileData["_CFURLString"] as? String,
-               let url = URL(string: urlString) {
-                let normalized = url.standardizedFileURL.path
-                if normalized == stdTarget || normalized == stdTarget + "/" || url.lastPathComponent == "App Basket.app" {
+               let normalized = normalizedDockPath(from: urlString) {
+                let lastComp = (normalized as NSString).lastPathComponent
+                if normalized == stdTarget || normalized == stdTarget + "/" || lastComp == "App Basket.app" {
                     return false
                 }
             }

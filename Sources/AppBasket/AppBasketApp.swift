@@ -76,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.syncFloatingWindowLevels(overlayVisible: visible)
         }
 
-        // Pre-warm fullscreen + Dock menu icons in background so first open & right-click scrolling are instantaneous
+        // Pre-warm Dock menu icons in small deferred batches so startup spring animation stays 120fps
         let allPaths: [String] = store.pages.flatMap { page in
             page.flatMap { entry -> [String] in
                 switch entry {
@@ -85,11 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 }
             }
         }
-        DispatchQueue.main.async {
-            for path in allPaths {
-                _ = IconCache.shared.menuIcon(for: path)
-            }
-        }
+        prewarmMenuIcons(paths: allPaths, startIndex: 0, initialDelay: 0.55)
 
         // Configure Trackpad pinch gesture (pinch-in opens in current mode, pinch-out exits Fullscreen or Window)
         let gestureMgr = TrackpadGestureManager.shared
@@ -562,9 +558,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
+    private func prewarmMenuIcons(paths: [String], startIndex: Int, initialDelay: TimeInterval) {
+        guard startIndex < paths.count, !isTearingDown else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + initialDelay) { [weak self] in
+            guard let self, !self.isTearingDown else { return }
+            let batchEnd = min(startIndex + 16, paths.count)
+            for i in startIndex..<batchEnd {
+                _ = IconCache.shared.menuIcon(for: paths[i])
+            }
+            if batchEnd < paths.count {
+                self.prewarmMenuIcons(paths: paths, startIndex: batchEnd, initialDelay: 0.04)
+            }
+        }
+    }
+
     @objc private func rescanApps() {
         IconCache.shared.clear()
         LayoutStore.shared.rescanApps(preserveLayout: true)
+        let maxPage = max(0, LayoutStore.shared.displayedPages().count - 1)
+        if OverlayWindowController.shared.state.currentPage > maxPage {
+            OverlayWindowController.shared.state.currentPage = maxPage
+        }
     }
 
     @objc func restartApp() {
