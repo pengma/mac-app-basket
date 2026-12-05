@@ -73,10 +73,14 @@ private final class RenameDialogState: ObservableObject {
     @Published var text: String = ""
 }
 
+@MainActor
+private final class PagerPositionState: ObservableObject {
+    @Published var scrolledPage: Int? = nil
+}
+
 struct LaunchpadView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var state: OverlayState
-    let pagerScroll: PagerScrollState
     let onDismiss: () -> Void
     let onLaunchApp: (AppItem) -> Void
     let onOpenSettings: () -> Void
@@ -88,6 +92,7 @@ struct LaunchpadView: View {
     // Held as plain reference (not @ObservedObject/@StateObject) so 120Hz drag hover updates NEVER re-render LaunchpadView.body
     private let dragState = LaunchpadDragState.shared
     @StateObject private var renameState = RenameDialogState()
+    @StateObject private var pagerState = PagerPositionState()
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isModalTextFocused: Bool
 
@@ -96,13 +101,18 @@ struct LaunchpadView: View {
     }
 
     private var iconSize: CGFloat {
-        let base: CGFloat
-        switch store.config.gridDensity {
-        case .spacious: base = 100
-        case .classic: base = 90
-        case .compact: base = 80
+        if isWindowMode {
+            switch store.config.gridDensity {
+            case .spacious: return 78
+            case .classic: return 70
+            case .compact: return 62
+            }
         }
-        return isWindowMode ? base * 0.78 : base
+        switch store.config.gridDensity {
+        case .spacious: return 118
+        case .classic: return 108
+        case .compact: return 94
+        }
     }
 
     private var activeOpenFolder: FolderItem? {
@@ -121,6 +131,10 @@ struct LaunchpadView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let winW = min(980, max(680, geo.size.width - 72))
+            let winH = min(680, max(500, geo.size.height - 72))
+            let folderContainerSize = isWindowMode ? CGSize(width: winW, height: winH) : geo.size
+
             ZStack {
                 // Backdrop (explicitly framed to geo.size so wider wallpapers never push ZStack off-center!)
                 if !isWindowMode {
@@ -146,8 +160,6 @@ struct LaunchpadView: View {
                     if !isWindowMode {
                         fullscreenContent
                     } else {
-                        let winW = min(980, max(680, geo.size.width - 72))
-                        let winH = min(680, max(500, geo.size.height - 72))
                         windowContent
                             .frame(width: winW, height: winH)
                             .background(
@@ -200,6 +212,8 @@ struct LaunchpadView: View {
                         state: state,
                         dragState: dragState,
                         currentPage: state.currentPage,
+                        isWindowMode: isWindowMode,
+                        containerSize: folderContainerSize,
                         onClose: {
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                                 state.openFolderID = nil
@@ -333,36 +347,33 @@ struct LaunchpadView: View {
         return VStack(spacing: 0) {
             ZStack {
                 fullscreenSearchBar
-                if state.isJiggleMode {
+                if state.isJiggleMode && state.selectedAppPathsForFolder.count >= 2 {
                     HStack(spacing: 10) {
                         Spacer()
-                        if state.selectedAppPathsForFolder.count >= 2 {
-                            Button {
-                                openCreateFolderModalForSelection()
-                            } label: {
-                                Label("\(L10n.mergeToFolder) (\(state.selectedAppPathsForFolder.count))", systemImage: "folder.badge.plus")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        LiquidGlassSurface(
-                                            cornerRadius: 16,
-                                            style: .regular,
-                                            tintColor: NSColor.systemGreen.withAlphaComponent(0.38),
-                                            isInteractive: true
-                                        )
+                        Button {
+                            openCreateFolderModalForSelection()
+                        } label: {
+                            Label("\(L10n.mergeToFolder) (\(state.selectedAppPathsForFolder.count))", systemImage: "folder.badge.plus")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .background(
+                                    LiquidGlassSurface(
+                                        cornerRadius: 16,
+                                        style: .regular,
+                                        tintColor: NSColor.systemGreen.withAlphaComponent(0.38),
+                                        isInteractive: true
                                     )
-                            }
-                            .buttonStyle(.plain)
+                                )
                         }
-                        jiggleDoneButton
+                        .buttonStyle(.plain)
                     }
                     .padding(.trailing, 56)
                 }
             }
-            .padding(.top, 34)
-            .padding(.bottom, 16)
+            .padding(.top, 42)
+            .padding(.bottom, 18)
             .offset(y: state.isAppearing ? 0 : -28)
             .scaleEffect(state.isAppearing ? 1.0 : 1.08)
             .opacity(state.isAppearing ? 1.0 : 0.0)
@@ -378,7 +389,7 @@ struct LaunchpadView: View {
             if state.searchText.isEmpty && store.config.browseStyle == .paged && displayedPages.count > 1 {
                 pageIndicator(pageCount: displayedPages.count, activePage: safePage)
                     .padding(.top, 6)
-                    .padding(.bottom, 26)
+                    .padding(.bottom, 28)
                     .offset(y: state.isAppearing ? 0 : 24)
                     .opacity(state.isAppearing ? 1.0 : 0.0)
             } else {
@@ -429,34 +440,16 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
 
-                if state.isJiggleMode {
-                    if state.selectedAppPathsForFolder.count >= 2 {
-                        Button {
-                            openCreateFolderModalForSelection()
-                        } label: {
-                            Label("\(L10n.mergeToFolder) (\(state.selectedAppPathsForFolder.count))", systemImage: "folder.badge.plus")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(Color.green)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
+                if state.isJiggleMode && state.selectedAppPathsForFolder.count >= 2 {
                     Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            state.isJiggleMode = false
-                            state.selectedAppPathsForFolder = []
-                        }
+                        openCreateFolderModalForSelection()
                     } label: {
-                        Text(L10n.done)
+                        Label("\(L10n.mergeToFolder) (\(state.selectedAppPathsForFolder.count))", systemImage: "folder.badge.plus")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(.white)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
-                            .background(Color.accentColor)
+                            .background(Color.green)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -527,29 +520,6 @@ struct LaunchpadView: View {
         )
     }
 
-    private var jiggleDoneButton: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.18)) {
-                state.isJiggleMode = false
-                state.selectedAppPathsForFolder = []
-            }
-        } label: {
-            Text(L10n.done)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .background(
-                    LiquidGlassSurface(
-                        cornerRadius: 16,
-                        style: .regular,
-                        tintColor: NSColor.systemBlue.withAlphaComponent(0.35),
-                        isInteractive: true
-                    )
-                )
-        }
-        .buttonStyle(.plain)
-    }
 
     // MARK: - Fullscreen Search Bar + Right "..." Settings Menu
 
@@ -872,39 +842,43 @@ struct LaunchpadView: View {
         }
     }
 
-    // MARK: - Paged Grid (Centered ZStack + 1:1 Finger-Tracking Smooth Glide)
+    // MARK: - Paged Grid (Native Apple NSScrollView + ViewAligned ScrollTargetBehavior)
 
     private func pagedGrid(displayedPages: [[GridEntry]], safePage: Int) -> some View {
         let colCount = store.config.gridDensity.columns
         let rowCount = max(1, store.config.gridDensity.rows)
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 184), spacing: isWindowMode ? 8 : 18),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 108, maximum: isWindowMode ? 136 : 210), spacing: isWindowMode ? 8 : 16),
             count: colCount
         )
 
         return GeometryReader { pagerGeo in
             let pageW = max(1, pagerGeo.size.width)
             let pageH = max(1, pagerGeo.size.height)
-            let approxTileH = iconSize + (isWindowMode ? 30 : 38)
-            let verticalInset: CGFloat = isWindowMode ? 4 : max(14, min(30, pageH * 0.03))
+            let verticalInset: CGFloat = isWindowMode ? 4 : max(10, min(26, pageH * 0.025))
             let usableH = max(1, pageH - verticalInset * 2)
+            let labelAllowance: CGFloat = isWindowMode ? 30 : 32
+            let effectiveIconSize: CGFloat = {
+                guard !isWindowMode else { return iconSize }
+                let minRowGap: CGFloat = 14
+                let maxByHeight = floor((usableH - CGFloat(max(0, rowCount - 1)) * minRowGap) / CGFloat(rowCount) - labelAllowance)
+                return min(iconSize, max(64, maxByHeight))
+            }()
+            let approxTileH = effectiveIconSize + labelAllowance
             let rowSpacing: CGFloat = {
                 if isWindowMode { return 14 }
                 guard rowCount > 1 else { return 24 }
                 let ideal = (usableH - CGFloat(rowCount) * approxTileH) / CGFloat(rowCount - 1)
-                return min(68, max(20, ideal))
+                return min(38, max(16, ideal))
             }()
             let gridBlockHeight = CGFloat(rowCount) * approxTileH + CGFloat(max(0, rowCount - 1)) * rowSpacing
-            let gridMaxWidth: CGFloat = isWindowMode ? .infinity : min(pageW - 140, max(1260, pageW * 0.85))
+            let horizontalPadding: CGFloat = isWindowMode ? 28 : max(60, pageW * 0.068)
+            let gridMaxWidth: CGFloat = isWindowMode ? .infinity : min(pageW, 1560)
 
             ZStack(alignment: .center) {
-                ForEach(Array(displayedPages.enumerated()), id: \.offset) { pageIdx, pageEntries in
-                    if abs(pageIdx - safePage) <= 1 {
-                        PagedPageOffsetLayer(
-                            pagerScroll: pagerScroll,
-                            baseOffset: CGFloat(pageIdx - safePage) * pageW,
-                            pageWidth: pageW
-                        ) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(Array(displayedPages.enumerated()), id: \.offset) { pageIdx, pageEntries in
                             ZStack(alignment: isWindowMode ? .top : .center) {
                                 Color.clear
                                     .frame(width: pageW, height: pageH)
@@ -918,10 +892,10 @@ struct LaunchpadView: View {
 
                                 LazyVGrid(columns: columns, spacing: rowSpacing) {
                                     ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
-                                        makeTile(entry: entry, page: pageIdx, index: index)
+                                        makeTile(entry: entry, page: pageIdx, index: index, tileIconSize: effectiveIconSize)
                                     }
                                 }
-                                .padding(.horizontal, isWindowMode ? 28 : 72)
+                                .padding(.horizontal, horizontalPadding)
                                 .frame(maxWidth: gridMaxWidth)
                                 .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
                             }
@@ -934,10 +908,38 @@ struct LaunchpadView: View {
                                     store: store
                                 )
                             )
-                            .compositingGroup()
+                            .id(pageIdx)
                         }
-                        // Prevent off-screen adjacent pages from ever intercepting clicks outside the floating window
-                        .allowsHitTesting(pageIdx == safePage)
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.never)
+                .applyPagedScrollTargetBehavior()
+                .scrollPosition(id: $pagerState.scrolledPage)
+                .scrollDisabled(displayedPages.count <= 1)
+                .onAppear {
+                    var noAnim = Transaction()
+                    noAnim.disablesAnimations = true
+                    withTransaction(noAnim) {
+                        pagerState.scrolledPage = safePage
+                    }
+                }
+                .onChange(of: pagerState.scrolledPage) { _, newPage in
+                    guard let newPage, displayedPages.indices.contains(newPage), state.currentPage != newPage else { return }
+                    state.currentPage = newPage
+                }
+                .onChange(of: state.currentPage) { _, newPage in
+                    let clamped = min(max(0, newPage), max(0, displayedPages.count - 1))
+                    if pagerState.scrolledPage != clamped {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
+                            pagerState.scrolledPage = clamped
+                        }
+                    }
+                }
+                .onChange(of: displayedPages.count) { _, newCount in
+                    let clamped = min(max(0, state.currentPage), max(0, newCount - 1))
+                    if pagerState.scrolledPage != clamped {
+                        pagerState.scrolledPage = clamped
                     }
                 }
 
@@ -966,7 +968,7 @@ struct LaunchpadView: View {
         let entries = store.displayedFlatEntries()
         let colCount = store.config.gridDensity.columns
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 108, maximum: isWindowMode ? 136 : 210), spacing: isWindowMode ? 8 : 16),
             count: colCount
         )
 
@@ -982,20 +984,21 @@ struct LaunchpadView: View {
                         handleEmptyAreaLongPress()
                     }
 
-                LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
+                LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 24) {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                         makeTile(entry: entry, page: nil, index: index)
                     }
                 }
-                .padding(.horizontal, isWindowMode ? 28 : 72)
+                .padding(.horizontal, isWindowMode ? 28 : 88)
                 .padding(.vertical, 12)
-                .frame(maxWidth: isWindowMode ? .infinity : 1280)
+                .frame(maxWidth: isWindowMode ? .infinity : 1480)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func makeTile(entry: GridEntry, page: Int?, index: Int) -> some View {
+    private func makeTile(entry: GridEntry, page: Int?, index: Int, tileIconSize: CGFloat? = nil) -> some View {
+        let resolvedIconSize = tileIconSize ?? iconSize
         let isSelectedForFolder: Bool = {
             if case .app(let app) = entry {
                 return state.selectedAppPathsForFolder.contains(app.bundlePath)
@@ -1003,7 +1006,7 @@ struct LaunchpadView: View {
             return false
         }()
 
-        let approxTileWidth = iconSize + (isWindowMode ? 32 : 44)
+        let approxTileWidth = resolvedIconSize + (isWindowMode ? 32 : 44)
 
         // Radial inward convergence vector from the four edges toward grid center
         let colCount = max(1, store.config.gridDensity.columns)
@@ -1026,7 +1029,7 @@ struct LaunchpadView: View {
             entry: entry,
             store: store,
             currentPage: page,
-            iconSize: iconSize,
+            iconSize: resolvedIconSize,
             isWindowMode: isWindowMode,
             isJiggleMode: state.isJiggleMode,
             isSelectedForFolder: isSelectedForFolder,
@@ -1121,7 +1124,7 @@ struct LaunchpadView: View {
     private var searchResultsGrid: some View {
         let matches = store.searchApps(query: state.searchText)
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 100, maximum: isWindowMode ? 136 : 170), spacing: isWindowMode ? 8 : 16),
+            repeating: GridItem(.flexible(minimum: isWindowMode ? 76 : 108, maximum: isWindowMode ? 136 : 210), spacing: isWindowMode ? 8 : 16),
             count: store.config.gridDensity.columns
         )
 
@@ -1193,9 +1196,9 @@ struct LaunchpadView: View {
                                 )
                             }
                         }
-                        .padding(.horizontal, isWindowMode ? 28 : 72)
+                        .padding(.horizontal, isWindowMode ? 28 : 88)
                         .padding(.vertical, 12)
-                        .frame(maxWidth: isWindowMode ? .infinity : 1280)
+                        .frame(maxWidth: isWindowMode ? .infinity : 1480)
                     }
                 }
             }
@@ -1611,7 +1614,7 @@ private struct GridEntryTile: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: isWindowMode ? 6 : 8) {
+            VStack(spacing: isWindowMode ? 5 : 4) {
                 ZStack {
                     Group {
                         switch entry {
@@ -1686,15 +1689,15 @@ private struct GridEntryTile: View {
                 .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
 
                 Text(store.displayName(for: entry))
-                    .font(.system(size: isWindowMode ? 12.5 : 13, weight: .regular))
+                    .font(.system(size: isWindowMode ? 12.5 : 13.5, weight: isWindowMode ? .regular : .medium))
                     .foregroundColor(isWindowMode ? .primary : .white)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
-                    .frame(maxWidth: isWindowMode ? 116 : 130)
+                    .frame(maxWidth: isWindowMode ? 116 : 144)
             }
-            .padding(.vertical, isWindowMode ? 4 : 6)
-            .padding(.horizontal, isWindowMode ? 4 : 8)
+            .padding(.vertical, isWindowMode ? 4 : 3)
+            .padding(.horizontal, isWindowMode ? 4 : 6)
             .contentShape(Rectangle())
             .onHover { hovering in
                 visual.isHovering = hovering
@@ -1833,31 +1836,38 @@ private struct FolderPreviewIcon: View {
 
     var body: some View {
         let previewApps = Array(folder.apps.prefix(9))
-        let miniSize = size * 0.22
-        let spacing = size * 0.05
+        // macOS .icns icons have ~8% transparent outer margin around the squircle;
+        // sizing the folder glass squircle to ~84% aligns it visually with app icons.
+        let visualSize = isWindowMode ? size * 0.86 : size * 0.84
+        let cornerRadius = visualSize * 0.225
+        let miniSize = visualSize * 0.24
+        let spacing = visualSize * 0.05
 
         ZStack {
             if isWindowMode {
-                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(Color.primary.opacity(0.06))
                     .overlay(
-                        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
                     )
                     .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
             } else {
-                LiquidGlassSurface(
-                    cornerRadius: size * 0.22,
-                    style: .clear,
-                    tintColor: NSColor.white.withAlphaComponent(0.12),
-                    isInteractive: true,
-                    appearanceName: .vibrantDark
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                        .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
-                )
-                .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
+                // Lightweight GPU-composited frosted squircle (avoids live NSGlassEffectView
+                // per-frame WindowServer backdrop re-sampling that causes swipe stutter & ghosting)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.14)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+                    .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
             }
 
             LazyVGrid(
@@ -1873,8 +1883,9 @@ private struct FolderPreviewIcon: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(size * 0.13)
+            .padding(visualSize * 0.115)
         }
+        .frame(width: visualSize, height: visualSize)
         .frame(width: size, height: size)
     }
 }
@@ -2213,6 +2224,7 @@ private struct FolderAppTile: View {
     let app: AppItem
     let folder: FolderItem
     @ObservedObject var store: LayoutStore
+    let isWindowMode: Bool
     let isJiggleMode: Bool
     let jigglePhase: Double
     let currentPage: Int
@@ -2227,14 +2239,15 @@ private struct FolderAppTile: View {
     @StateObject private var visual = TileVisualState()
 
     var body: some View {
-        VStack(spacing: 8) {
+        let tileIconSize: CGFloat = isWindowMode ? 62 : 78
+        VStack(spacing: isWindowMode ? 6 : 8) {
             ZStack(alignment: .topLeading) {
                 Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 78, height: 78)
-                    .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+                    .frame(width: tileIconSize, height: tileIconSize)
+                    .shadow(color: .black.opacity(0.28), radius: isWindowMode ? 5 : 6, y: isWindowMode ? 2 : 3)
                     .scaleEffect(visual.isHovering && !isJiggleMode ? 1.05 : 1.0)
                     .animation(.easeOut(duration: 0.14), value: visual.isHovering)
 
@@ -2260,13 +2273,13 @@ private struct FolderAppTile: View {
             .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
 
             Text(store.displayName(for: app))
-                .font(.system(size: 13))
+                .font(.system(size: isWindowMode ? 12 : 13))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 112)
+                .frame(maxWidth: isWindowMode ? 92 : 112)
         }
-        .padding(6)
+        .padding(isWindowMode ? 4 : 6)
         .contentShape(Rectangle())
         .onHover { hovering in
             visual.isHovering = hovering
@@ -2374,6 +2387,8 @@ private struct FolderModalView: View {
     @ObservedObject var state: OverlayState
     let dragState: LaunchpadDragState
     let currentPage: Int
+    let isWindowMode: Bool
+    let containerSize: CGSize
     let onClose: () -> Void
     let onDismissOverlay: () -> Void
     let onLaunchApp: (AppItem) -> Void
@@ -2388,12 +2403,21 @@ private struct FolderModalView: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
+        let cardMaxWidth: CGFloat = isWindowMode
+            ? max(420, min(containerSize.width - 96, 700))
+            : min(max(560, containerSize.width - 120), 960)
+        let cardMaxHeight: CGFloat = isWindowMode
+            ? max(280, min(containerSize.height - 150, 380))
+            : 460
+        let innerMinHeight: CGFloat = isWindowMode ? max(220, cardMaxHeight - 36) : 410
+        let cardCornerRadius: CGFloat = isWindowMode ? 22 : 28
+
+        VStack(spacing: isWindowMode ? 14 : 20) {
             ZStack {
                 if isTitleEditable {
                     TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: isWindowMode ? 19 : 22, weight: .semibold))
                         .foregroundColor(.white)
                         .multilineTextAlignment(.center)
                         .focused($isTitleFocused)
@@ -2411,19 +2435,19 @@ private struct FolderModalView: View {
                                         .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
                                 )
                         )
-                        .frame(width: 260)
+                        .frame(width: isWindowMode ? 220 : 260)
                 } else {
                     Text(folder.name)
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.system(size: isWindowMode ? 20 : 24, weight: .semibold))
                         .foregroundColor(.white)
                 }
             }
-            .frame(maxWidth: 960)
+            .frame(maxWidth: cardMaxWidth)
 
             ScrollView {
                 ZStack(alignment: .topLeading) {
                     Color.clear
-                        .frame(maxWidth: .infinity, minHeight: 410)
+                        .frame(maxWidth: .infinity, minHeight: innerMinHeight)
                         .contentShape(Rectangle())
                         .onTapGesture {
                             if state.isJiggleMode {
@@ -2446,13 +2470,14 @@ private struct FolderModalView: View {
                             }
                         }
 
-                    let columns = [GridItem(.adaptive(minimum: 100, maximum: 124), spacing: 14)]
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+                    let columns = [GridItem(.adaptive(minimum: isWindowMode ? 84 : 100, maximum: isWindowMode ? 104 : 124), spacing: isWindowMode ? 10 : 14)]
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: isWindowMode ? 16 : 24) {
                         ForEach(Array(folder.apps.enumerated()), id: \.element.id) { idx, app in
                             FolderAppTile(
                                 app: app,
                                 folder: folder,
                                 store: store,
+                                isWindowMode: isWindowMode,
                                 isJiggleMode: state.isJiggleMode,
                                 jigglePhase: idx % 2 == 0 ? 1.0 : -1.0,
                                 currentPage: currentPage,
@@ -2470,11 +2495,11 @@ private struct FolderModalView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 24)
+                    .padding(.horizontal, isWindowMode ? 20 : 26)
+                    .padding(.vertical, isWindowMode ? 18 : 24)
                 }
             }
-            .frame(maxWidth: 960, maxHeight: 460)
+            .frame(maxWidth: cardMaxWidth, maxHeight: cardMaxHeight)
             .background(
                 ZStack {
                     VisualEffectView(
@@ -2485,18 +2510,18 @@ private struct FolderModalView: View {
                     Color.black.opacity(0.18)
                 }
             )
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
                     .stroke(Color.white.opacity(0.22), lineWidth: 0.9)
             )
-            .shadow(color: .black.opacity(0.34), radius: 32, y: 12)
+            .shadow(color: .black.opacity(0.34), radius: isWindowMode ? 24 : 32, y: isWindowMode ? 10 : 12)
             .onDrop(
                 of: [.text],
                 delegate: FolderCardInnerBackgroundDropDelegate(dragState: dragState)
             )
         }
-        .padding(.horizontal, 40)
+        .padding(.horizontal, isWindowMode ? 16 : 40)
         .onAppear {
             editState.folderName = folder.name
             if state.autoFocusFolderTitle || state.isJiggleMode {
@@ -2534,20 +2559,15 @@ private struct FolderModalView: View {
     }
 }
 
-// MARK: - Isolated Pager Scroll Layer (avoids re-rendering LaunchpadView & icons at 120Hz during swipe)
+// MARK: - Native Paged ScrollTargetBehavior Helper
 
-private struct PagedPageOffsetLayer<Content: View>: View {
-    @ObservedObject var pagerScroll: PagerScrollState
-    let baseOffset: CGFloat
-    let pageWidth: CGFloat
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        let totalOffset = baseOffset + pagerScroll.offset
-        let normalizedDist = min(1.0, abs(totalOffset) / max(1.0, pageWidth))
-        content()
-            .scaleEffect(1.0 - normalizedDist * 0.025)
-            .opacity(1.0 - normalizedDist * 0.22)
-            .offset(x: totalOffset)
+private extension View {
+    @ViewBuilder
+    func applyPagedScrollTargetBehavior() -> some View {
+        if #available(macOS 26.0, *) {
+            self.scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne))
+        } else {
+            self.scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+        }
     }
 }

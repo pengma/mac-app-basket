@@ -3,11 +3,6 @@ import SwiftUI
 import ServiceManagement
 
 @MainActor
-final class PagerScrollState: ObservableObject {
-    @Published var offset: CGFloat = 0
-}
-
-@MainActor
 final class OverlayState: ObservableObject {
     private static let lastPageDefaultsKey = "AppBasket.lastPage"
 
@@ -61,7 +56,6 @@ final class OverlayState: ObservableObject {
 private final class LaunchpadPanel: NSPanel {
     var onEscape: (() -> Void)?
     var onPageDelta: ((Int) -> Void)?
-    var onHorizontalScrollEvent: ((NSEvent) -> Void)?
     var onOpenSettingsShortcut: (() -> Void)?
     var onQuitShortcut: (() -> Void)?
     var onResignKey: (() -> Void)?
@@ -109,22 +103,6 @@ private final class LaunchpadPanel: NSPanel {
         }
         super.keyDown(with: event)
     }
-
-    override func scrollWheel(with event: NSEvent) {
-        let controller = OverlayWindowController.shared
-        if controller.canNavigatePages {
-            let isHorizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
-            // Only hijack horizontal page swipes; always let vertical scrolling pass through to ScrollViews/modals
-            if controller.isCurrentlyTrackingSwipe || isHorizontal {
-                onHorizontalScrollEvent?(event)
-                return
-            }
-            if event.phase == .mayBegin || event.phase == .began {
-                onHorizontalScrollEvent?(event)
-            }
-        }
-        super.scrollWheel(with: event)
-    }
 }
 
 @MainActor
@@ -136,7 +114,6 @@ final class OverlayWindowController {
     static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)))
 
     let state = OverlayState()
-    let pagerScrollState = PagerScrollState()
     var onOpenSettings: (() -> Void)?
     var onOpenAbout: (() -> Void)?
     var onOpenPermissionGuide: (() -> Void)?
@@ -147,11 +124,6 @@ final class OverlayWindowController {
     var isOverlayVisible: Bool { isVisible }
 
     private var panel: LaunchpadPanel?
-    private var scrollAccumulator: CGFloat = 0
-    private var smoothedVelocityX: CGFloat = 0
-    private var lastSwipeEventTime: TimeInterval = 0
-    private var isTrackingHorizontalSwipe = false
-    private var lastDiscreteSwipeTime: TimeInterval = 0
     private var isVisible = false
     private var showGeneration: Int = 0
     private var screenshotMonitorTimer: Timer?
@@ -469,7 +441,6 @@ final class OverlayWindowController {
             Task { @MainActor in
                 guard let self, !self.isVisible else { return }
                 self.panel?.orderOut(nil)
-                self.pagerScrollState.offset = 0
                 self.state.resetTransientState()
             }
         })
@@ -491,7 +462,6 @@ final class OverlayWindowController {
         state.isAppearing = false
         panel?.orderOut(nil)
         panel?.contentView = nil
-        pagerScrollState.offset = 0
         state.resetTransientState()
     }
 
@@ -567,10 +537,6 @@ final class OverlayWindowController {
             self?.stepPage(delta: delta)
         }
 
-        p.onHorizontalScrollEvent = { [weak self] event in
-            self?.handleHorizontalScrollEvent(event)
-        }
-
         attachContentView(to: p, size: screen.frame.size)
         self.panel = p
     }
@@ -579,7 +545,6 @@ final class OverlayWindowController {
         let rootView = LaunchpadView(
             store: LayoutStore.shared,
             state: state,
-            pagerScroll: pagerScrollState,
             onDismiss: { [weak self] in self?.hide() },
             onLaunchApp: { [weak self] app in
                 self?.launch(app: app)
@@ -607,8 +572,6 @@ final class OverlayWindowController {
         panel.contentView = hosting
     }
 
-    var isCurrentlyTrackingSwipe: Bool { isTrackingHorizontalSwipe }
-
     var canNavigatePages: Bool {
         LayoutStore.shared.config.browseStyle == .paged
             && state.openFolderID == nil
@@ -630,132 +593,9 @@ final class OverlayWindowController {
         let clampedCurrent = min(max(0, state.currentPage), total - 1)
         let next = min(max(0, clampedCurrent + delta), total - 1)
         if next != state.currentPage {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.94)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
                 state.currentPage = next
-                pagerScrollState.offset = 0
             }
-        }
-    }
-
-    /// Smooth Apple-style asymptotic rubber-band curve for boundary overscroll.
-    private func rubberBand(_ offset: CGFloat, limit: CGFloat) -> CGFloat {
-        let absVal = abs(offset)
-        let sign: CGFloat = offset >= 0 ? 1.0 : -1.0
-        let c: CGFloat = 0.55
-        return sign * (absVal * c * limit) / (limit + c * absVal)
-    }
-
-    /// Native Launchpad-style 1:1 finger-tracking pager with EMA velocity projection and fluid rubber-banding.
-    private func handleHorizontalScrollEvent(_ event: NSEvent) {
-        guard canNavigatePages else { return }
-        let total = LayoutStore.shared.displayedPages().count
-        guard total > 1 else {
-            state.currentPage = 0
-            return
-        }
-        if state.currentPage >= total {
-            state.currentPage = total - 1
-        } else if state.currentPage < 0 {
-            state.currentPage = 0
-        }
-
-        // Completely ignore momentum / inertia tail after fingers lift so it never double-skips pages
-        if !event.momentumPhase.isEmpty {
-            return
-        }
-
-        let pageWidth: CGFloat = {
-            let screenW = panel?.frame.width ?? 1440
-            if LayoutStore.shared.config.displayMode == .window {
-                return min(980, max(680, screenW - 72))
-            }
-            return screenW
-        }()
-
-        if event.phase == .mayBegin || event.phase == .began {
-            scrollAccumulator = 0
-            smoothedVelocityX = 0
-            lastSwipeEventTime = ProcessInfo.processInfo.systemUptime
-            isTrackingHorizontalSwipe = false
-            var noAnim = Transaction()
-            noAnim.disablesAnimations = true
-            withTransaction(noAnim) {
-                pagerScrollState.offset = 0
-            }
-            return
-        }
-
-        // Trackpad active gesture (.changed): 1:1 silky finger tracking
-        if event.phase == .changed {
-            let dx = event.scrollingDeltaX
-            let dy = event.scrollingDeltaY
-            if !isTrackingHorizontalSwipe {
-                if abs(dx) >= abs(dy) && abs(dx) > 0.15 {
-                    isTrackingHorizontalSwipe = true
-                } else {
-                    return
-                }
-            }
-            let now = ProcessInfo.processInfo.systemUptime
-            let dt = max(0.004, now - lastSwipeEventTime)
-            lastSwipeEventTime = now
-            let instantVel = dx / CGFloat(dt) // pts/sec
-            smoothedVelocityX = smoothedVelocityX * 0.58 + instantVel * 0.42
-            scrollAccumulator += dx * 1.18
-
-            var offset = scrollAccumulator
-            if (state.currentPage == 0 && offset > 0) || (state.currentPage >= total - 1 && offset < 0) {
-                offset = rubberBand(offset, limit: pageWidth * 0.24)
-            } else {
-                let maxDrag = pageWidth * 0.94
-                offset = min(maxDrag, max(-maxDrag, offset))
-            }
-
-            var noAnim = Transaction()
-            noAnim.disablesAnimations = true
-            withTransaction(noAnim) {
-                pagerScrollState.offset = offset
-            }
-            return
-        }
-
-        if event.phase == .ended || event.phase == .cancelled {
-            let now = ProcessInfo.processInfo.systemUptime
-            let stalePause = (now - lastSwipeEventTime) > 0.12
-            let effectiveVel: CGFloat = stalePause ? 0 : smoothedVelocityX
-            let projectedOffset = scrollAccumulator + effectiveVel * 0.14
-            let distanceThreshold: CGFloat = max(56, pageWidth * 0.08)
-            let isQuickLeftFlick = (scrollAccumulator <= -14 && effectiveVel <= -240)
-            let isQuickRightFlick = (scrollAccumulator >= 14 && effectiveVel >= 240)
-
-            var targetPage = state.currentPage
-            if event.phase == .ended && isTrackingHorizontalSwipe {
-                if (projectedOffset <= -distanceThreshold || isQuickLeftFlick) && state.currentPage < total - 1 {
-                    targetPage = state.currentPage + 1
-                } else if (projectedOffset >= distanceThreshold || isQuickRightFlick) && state.currentPage > 0 {
-                    targetPage = state.currentPage - 1
-                }
-            }
-            let speedFactor = min(1.0, abs(effectiveVel) / 1600.0)
-            let glideResponse = 0.34 - Double(speedFactor) * 0.09 // Faster flick -> snappier glide, slow drag -> silky settle
-
-            scrollAccumulator = 0
-            smoothedVelocityX = 0
-            isTrackingHorizontalSwipe = false
-
-            withAnimation(.spring(response: glideResponse, dampingFraction: 0.94)) {
-                state.currentPage = targetPage
-                pagerScrollState.offset = 0
-            }
-            return
-        }
-
-        // Discrete scroll-wheel mouse (phase is empty)
-        if event.phase.isEmpty && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 2 {
-            let now = ProcessInfo.processInfo.systemUptime
-            guard now - lastDiscreteSwipeTime >= 0.45 else { return }
-            lastDiscreteSwipeTime = now
-            stepPage(delta: event.scrollingDeltaX < 0 ? 1 : -1)
         }
     }
 

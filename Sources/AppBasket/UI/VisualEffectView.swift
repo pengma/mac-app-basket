@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreImage
 
 struct VisualEffectView: NSViewRepresentable {
     var material: NSVisualEffectView.Material
@@ -29,15 +30,16 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
-/// Loads and caches a lightweight downscaled copy of the current desktop wallpaper
-/// so fullscreen mode always shows a rich, warm blurred wallpaper backdrop (like macOS Launchpad & LaunchOS),
-/// rather than washing out to light grey when white app windows are open behind it.
+/// Loads, downscales, and pre-bakes a CoreImage Gaussian blur + color adjustment of the current
+/// desktop wallpaper once per wallpaper change so fullscreen mode renders at 0ms shader cost per frame
+/// (eliminating 120Hz swipe stutter and compositing lag).
 @MainActor
 final class WallpaperCache {
     static let shared = WallpaperCache()
 
     private var cachedURL: URL?
     private var cachedImage: NSImage?
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {}
 
@@ -71,9 +73,39 @@ final class WallpaperCache {
             return true
         }
 
+        let baked = bakeBlur(onto: thumb, size: thumbSize) ?? thumb
         cachedURL = url
-        cachedImage = thumb
-        return thumb
+        cachedImage = baked
+        return baked
+    }
+
+    private func bakeBlur(onto image: NSImage, size: NSSize) -> NSImage? {
+        var rect = NSRect(origin: .zero, size: size)
+        guard let cgSource = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+            return nil
+        }
+        let ciInput = CIImage(cgImage: cgSource)
+        let extent = ciInput.extent
+
+        guard let blurFilter = CIFilter(name: "CIGaussianBlur") else { return nil }
+        blurFilter.setValue(ciInput.clampedToExtent(), forKey: kCIInputImageKey)
+        blurFilter.setValue(22.0, forKey: kCIInputRadiusKey)
+        guard let blurred = blurFilter.outputImage?.cropped(to: extent) else { return nil }
+
+        let finalCI: CIImage
+        if let colorFilter = CIFilter(name: "CIColorControls") {
+            colorFilter.setValue(blurred, forKey: kCIInputImageKey)
+            colorFilter.setValue(1.22, forKey: kCIInputSaturationKey)
+            colorFilter.setValue(-0.04, forKey: kCIInputBrightnessKey)
+            finalCI = colorFilter.outputImage ?? blurred
+        } else {
+            finalCI = blurred
+        }
+
+        guard let cgResult = ciContext.createCGImage(finalCI, from: extent) else {
+            return nil
+        }
+        return NSImage(cgImage: cgResult, size: size)
     }
 }
 
@@ -84,10 +116,7 @@ struct WallpaperBackdropView: View {
                 Image(nsImage: wallpaper)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
-                    .scaleEffect(1.12)
-                    .blur(radius: 36, opaque: true)
-                    .saturation(1.22)
-                    .brightness(-0.04)
+                    .scaleEffect(1.04)
                 Color.black.opacity(0.28)
             } else {
                 VisualEffectView(
