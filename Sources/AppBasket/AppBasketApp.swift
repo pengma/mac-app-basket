@@ -141,22 +141,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         dockMenuMgr.start()
 
+        // Pre-warm wallpaper blur off the main thread so first fullscreen open is instant
+        WallpaperCache.shared.prewarm()
+
         // Check whether macOS launched us silently as a Login Item at boot
         let launchedAsLoginItem = isLaunchedAsLoginItem()
 
-        // Open Permission Guide only on first manual launch if neither Accessibility nor Input Monitoring is granted
         PermissionManager.shared.refresh()
         if !launchedAsLoginItem {
-            let hasCorePermission = PermissionManager.shared.hasAccessibility || PermissionManager.shared.hasInputMonitoring
-            if !hasCorePermission && !store.config.hasShownPermissionGuide {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    self?.openPermissionGuide()
-                }
-            } else {
-                // Immediately open in last saved Fullscreen or Window mode
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
-                    OverlayWindowController.shared.show()
-                }
+            // Immediately enter Fullscreen (or user's saved mode) on launch / fresh install first click
+            DispatchQueue.main.async {
+                OverlayWindowController.shared.show()
+            }
+        } else {
+            // Pre-build the hidden panel after login so the first user click/pinch responds immediately
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                OverlayWindowController.shared.prewarmIfNeeded()
             }
         }
     }

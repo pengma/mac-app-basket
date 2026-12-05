@@ -42,6 +42,48 @@ final class SettingsViewModel: ObservableObject {
     @Published var statusMessage: String?
 }
 
+@MainActor
+private final class SettingsTabHoverState: ObservableObject {
+    @Published var isHovering = false
+}
+
+private struct SettingsTabButton: View {
+    let tab: SettingsTab
+    let isSelected: Bool
+    let action: () -> Void
+
+    @StateObject private var hover = SettingsTabHoverState()
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 18, weight: .regular))
+                Text(tab.title)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+            }
+            .foregroundColor(isSelected ? .accentColor : (hover.isHovering ? .primary : .secondary))
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.13)
+                            : (hover.isHovering ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                hover.isHovering = hovering
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var permManager = PermissionManager.shared
@@ -57,24 +99,9 @@ struct SettingsView: View {
             // Top 5-Tab Bar (LaunchOS-style, 100% free)
             HStack(spacing: 6) {
                 ForEach(SettingsTab.allCases) { tab in
-                    Button {
+                    SettingsTabButton(tab: tab, isSelected: nav.selectedTab == tab) {
                         nav.selectedTab = tab
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 18, weight: .regular))
-                            Text(tab.title)
-                                .font(.system(size: 11.5, weight: nav.selectedTab == tab ? .semibold : .regular))
-                        }
-                        .foregroundColor(nav.selectedTab == tab ? .accentColor : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(nav.selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
-                        )
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 16)
@@ -385,7 +412,7 @@ struct SettingsView: View {
     // MARK: - About Tab
 
     private var aboutTab: some View {
-        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
         let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return VStack(spacing: 14) {
             Spacer()

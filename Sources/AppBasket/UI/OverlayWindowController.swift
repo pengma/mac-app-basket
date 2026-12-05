@@ -301,6 +301,15 @@ final class OverlayWindowController {
         }
     }
 
+    /// Pre-creates the overlay panel and hosts LaunchpadView off-screen so the first open is instant.
+    func prewarmIfNeeded() {
+        guard panel == nil else { return }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        createPanel(for: screen)
+        panel?.alphaValue = 0
+        panel?.contentView?.layoutSubtreeIfNeeded()
+    }
+
     func toggle() {
         if isVisible {
             hide()
@@ -367,15 +376,15 @@ final class OverlayWindowController {
         onVisibilityChanged?(true)
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.13
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
 
-        // Trigger the inward convergence spring on the next frame so SwiftUI never coalesces false -> true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+        // Trigger the snappy inward convergence spring on the next runloop frame
+        DispatchQueue.main.async { [weak self] in
             guard let self, self.isVisible, self.showGeneration == gen else { return }
-            withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                 self.state.isAppearing = true
             }
         }
@@ -388,7 +397,7 @@ final class OverlayWindowController {
         adjustLevelForScreenshotUI()
     }
 
-    /// Switches between Fullscreen and Window modes with a silky radial inward-convergence animation
+    /// Switches between Fullscreen and Window modes with a crisp radial inward-convergence animation
     /// in both directions (Window -> Fullscreen and Fullscreen -> Window).
     func switchDisplayMode(to mode: DisplayMode) {
         guard LayoutStore.shared.config.displayMode != mode else { return }
@@ -411,10 +420,10 @@ final class OverlayWindowController {
         }
         panel.contentView?.layoutSubtreeIfNeeded()
 
-        // Trigger smooth radial inward-convergence spring on the next frame
-        let response: Double = (mode == .fullscreen) ? 0.44 : 0.38
-        let damping: Double = (mode == .fullscreen) ? 0.84 : 0.86
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+        // Trigger crisp radial inward-convergence spring on the next runloop frame
+        let response: Double = (mode == .fullscreen) ? 0.28 : 0.26
+        let damping: Double = 0.88
+        DispatchQueue.main.async { [weak self] in
             guard let self, self.isVisible, self.showGeneration == gen else { return }
             withAnimation(.spring(response: response, dampingFraction: damping)) {
                 self.state.isAppearing = true
@@ -431,11 +440,11 @@ final class OverlayWindowController {
         showGeneration &+= 1
         isVisible = false
         onVisibilityChanged?(false)
-        withAnimation(.easeIn(duration: 0.20)) {
+        withAnimation(.easeIn(duration: 0.14)) {
             state.isAppearing = false
         }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.15
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in

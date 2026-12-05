@@ -136,9 +136,9 @@ struct LaunchpadView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
                         .ignoresSafeArea()
-                        .scaleEffect(state.isAppearing ? 1.0 : 1.06)
+                        .scaleEffect(state.isAppearing ? 1.0 : 1.035)
                         .opacity(state.isAppearing ? 1.0 : 0.0)
-                        .animation(.easeOut(duration: 0.36), value: state.isAppearing)
+                        .animation(.easeOut(duration: 0.22), value: state.isAppearing)
                         .onTapGesture { handleBackdropTap() }
                         .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
                 } else {
@@ -368,8 +368,8 @@ struct LaunchpadView: View {
             }
             .padding(.top, 42)
             .padding(.bottom, 18)
-            .offset(y: state.isAppearing ? 0 : -28)
-            .scaleEffect(state.isAppearing ? 1.0 : 1.08)
+            .offset(y: state.isAppearing ? 0 : -16)
+            .scaleEffect(state.isAppearing ? 1.0 : 1.04)
             .opacity(state.isAppearing ? 1.0 : 0.0)
             .zIndex(20)
 
@@ -575,8 +575,8 @@ struct LaunchpadView: View {
     private func jiggleModeToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
         let isActive = state.isJiggleMode
         let helpText = isActive
-            ? L10n.t("退出整理 / 抖动模式", "Exit Organize / Jiggle Mode")
-            : L10n.t("快捷整理 / 抖动模式", "Quick Organize / Jiggle Mode")
+            ? L10n.t("退出整理 / 卸载 App", "Exit Organize / Uninstall Apps")
+            : L10n.t("整理 / 卸载 App", "Organize / Uninstall Apps")
 
         return Button {
             dragState.endDrag()
@@ -996,12 +996,12 @@ struct LaunchpadView: View {
         let nx = CGFloat(col) - centerCol
         let ny = CGFloat(row) - centerRow
         let radialDist = hypot(nx, ny)
-        let spreadX: CGFloat = isWindowMode ? 30 : 62
-        let spreadY: CGFloat = isWindowMode ? 26 : 56
+        let spreadX: CGFloat = isWindowMode ? 22 : 42
+        let spreadY: CGFloat = isWindowMode ? 18 : 36
         let initialScale: CGFloat = isWindowMode
-            ? (1.16 + min(0.08, radialDist * 0.02))
-            : (1.24 + min(0.14, radialDist * 0.035))
-        let entryDelay = state.isAppearing ? Double(radialDist) * 0.010 : 0.0
+            ? (1.10 + min(0.05, radialDist * 0.014))
+            : (1.14 + min(0.08, radialDist * 0.02))
+        let entryDelay = state.isAppearing ? Double(radialDist) * 0.004 : 0.0
         let isVisible = state.isAppearing || !shouldAnimateEntry
 
         return GridEntryTile(
@@ -1072,8 +1072,8 @@ struct LaunchpadView: View {
         .animation(
             shouldAnimateEntry
                 ? (state.isAppearing
-                    ? .spring(response: 0.44, dampingFraction: 0.84).delay(entryDelay)
-                    : .easeIn(duration: 0.18))
+                    ? .spring(response: 0.28, dampingFraction: 0.88).delay(entryDelay)
+                    : .easeIn(duration: 0.14))
                 : nil,
             value: state.isAppearing
         )
@@ -2270,8 +2270,8 @@ private struct FolderAppTile: View {
     @StateObject private var visual = TileVisualState()
 
     var body: some View {
-        let tileIconSize: CGFloat = isWindowMode ? 62 : 78
-        VStack(spacing: isWindowMode ? 6 : 8) {
+        let tileIconSize: CGFloat = isWindowMode ? 68 : 78
+        VStack(spacing: isWindowMode ? 7 : 8) {
             ZStack(alignment: .topLeading) {
                 Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
                     .resizable()
@@ -2304,11 +2304,11 @@ private struct FolderAppTile: View {
             .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
 
             Text(store.displayName(for: app))
-                .font(.system(size: isWindowMode ? 12 : 13))
+                .font(.system(size: isWindowMode ? 12.5 : 13))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: isWindowMode ? 92 : 112)
+                .frame(maxWidth: isWindowMode ? 102 : 112)
         }
         .padding(isWindowMode ? 4 : 6)
         .contentShape(Rectangle())
@@ -2435,13 +2435,13 @@ private struct FolderModalView: View {
 
     var body: some View {
         let cardMaxWidth: CGFloat = isWindowMode
-            ? max(420, min(containerSize.width - 96, 700))
+            ? max(500, min(containerSize.width - 48, 860))
             : min(max(560, containerSize.width - 120), 960)
         let cardMaxHeight: CGFloat = isWindowMode
-            ? max(280, min(containerSize.height - 150, 380))
+            ? max(360, min(containerSize.height - 96, 510))
             : 460
-        let innerMinHeight: CGFloat = isWindowMode ? max(220, cardMaxHeight - 36) : 410
-        let cardCornerRadius: CGFloat = isWindowMode ? 22 : 28
+        let innerMinHeight: CGFloat = isWindowMode ? max(280, cardMaxHeight - 32) : 410
+        let cardCornerRadius: CGFloat = isWindowMode ? 24 : 28
 
         VStack(spacing: isWindowMode ? 14 : 20) {
             ZStack {
@@ -2501,8 +2501,8 @@ private struct FolderModalView: View {
                             }
                         }
 
-                    let columns = [GridItem(.adaptive(minimum: isWindowMode ? 84 : 100, maximum: isWindowMode ? 104 : 124), spacing: isWindowMode ? 10 : 14)]
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: isWindowMode ? 16 : 24) {
+                    let columns = [GridItem(.adaptive(minimum: isWindowMode ? 94 : 100, maximum: isWindowMode ? 114 : 124), spacing: isWindowMode ? 12 : 14)]
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: isWindowMode ? 18 : 24) {
                         ForEach(Array(folder.apps.enumerated()), id: \.element.id) { idx, app in
                             FolderAppTile(
                                 app: app,
@@ -2526,8 +2526,8 @@ private struct FolderModalView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, isWindowMode ? 20 : 26)
-                    .padding(.vertical, isWindowMode ? 18 : 24)
+                    .padding(.horizontal, isWindowMode ? 24 : 26)
+                    .padding(.vertical, isWindowMode ? 20 : 24)
                 }
             }
             .frame(maxWidth: cardMaxWidth, maxHeight: cardMaxHeight)

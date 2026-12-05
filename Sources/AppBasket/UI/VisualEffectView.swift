@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import CoreImage
+import ImageIO
 
 struct VisualEffectView: NSViewRepresentable {
     var material: NSVisualEffectView.Material
@@ -32,16 +33,42 @@ struct VisualEffectView: NSViewRepresentable {
 
 /// Loads, downscales, and pre-bakes a CoreImage Gaussian blur + color adjustment of the current
 /// desktop wallpaper once per wallpaper change so fullscreen mode renders at 0ms shader cost per frame
-/// (eliminating 120Hz swipe stutter and compositing lag).
+/// (eliminating 120Hz swipe stutter and first-open lag).
 @MainActor
 final class WallpaperCache {
     static let shared = WallpaperCache()
 
     private var cachedURL: URL?
     private var cachedImage: NSImage?
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var prewarmingURL: URL?
+    private nonisolated static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {}
+
+    /// Pre-decodes and blurs the active desktop wallpaper off the main thread at app startup
+    /// so the very first fullscreen open is instantaneous.
+    func prewarm(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first) {
+        guard let screen,
+              let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
+            return
+        }
+        if cachedURL == url && cachedImage != nil { return }
+        if prewarmingURL == url { return }
+        prewarmingURL = url
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let baked = Self.decodeAndBakeWallpaper(at: url)
+            DispatchQueue.main.async {
+                if Self.shared.prewarmingURL == url {
+                    Self.shared.prewarmingURL = nil
+                }
+                if let baked {
+                    Self.shared.cachedURL = url
+                    Self.shared.cachedImage = baked
+                }
+            }
+        }
+    }
 
     func blurredSourceImage(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first) -> NSImage? {
         guard let screen,
@@ -52,38 +79,62 @@ final class WallpaperCache {
             return cachedImage
         }
 
-        // Only decode static image files; dynamic video wallpapers gracefully fall back to behind-window blur
-        guard let source = NSImage(contentsOf: url) else {
+        guard let baked = Self.decodeAndBakeWallpaper(at: url) else {
             return nil
         }
-
-        let targetW: CGFloat = 480
-        let aspect = source.size.width > 0 ? (source.size.height / source.size.width) : 0.625
-        let targetH = max(240, round(targetW * aspect))
-        let thumbSize = NSSize(width: targetW, height: targetH)
-
-        let thumb = NSImage(size: thumbSize, flipped: false) { rect in
-            NSGraphicsContext.current?.imageInterpolation = .high
-            source.draw(
-                in: rect,
-                from: NSRect(origin: .zero, size: source.size),
-                operation: .copy,
-                fraction: 1.0
-            )
-            return true
-        }
-
-        let baked = bakeBlur(onto: thumb, size: thumbSize) ?? thumb
         cachedURL = url
         cachedImage = baked
         return baked
     }
 
-    private func bakeBlur(onto image: NSImage, size: NSSize) -> NSImage? {
-        var rect = NSRect(origin: .zero, size: size)
-        guard let cgSource = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+    /// Uses CGImageSourceCreateThumbnailAtIndex to decode 5K/6K wallpapers directly at ~560px
+    /// (~5-10ms instead of ~300ms full-resolution decode), then bakes Gaussian blur + color polish once.
+    private nonisolated static func decodeAndBakeWallpaper(at url: URL) -> NSImage? {
+        let cgThumb: CGImage?
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 560,
+                kCGImageSourceShouldCacheImmediately: false
+            ]
+            cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        } else {
+            cgThumb = nil
+        }
+
+        let resolvedCG: CGImage
+        if let cgThumb {
+            resolvedCG = cgThumb
+        } else if let fallback = NSImage(contentsOf: url) {
+            let targetW: CGFloat = 480
+            let aspect = fallback.size.width > 0 ? (fallback.size.height / fallback.size.width) : 0.625
+            let targetH = max(240, round(targetW * aspect))
+            let thumbSize = NSSize(width: targetW, height: targetH)
+            let thumb = NSImage(size: thumbSize, flipped: false) { rect in
+                NSGraphicsContext.current?.imageInterpolation = .high
+                fallback.draw(
+                    in: rect,
+                    from: NSRect(origin: .zero, size: fallback.size),
+                    operation: .copy,
+                    fraction: 1.0
+                )
+                return true
+            }
+            var rect = NSRect(origin: .zero, size: thumbSize)
+            guard let cg = thumb.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+                return thumb
+            }
+            resolvedCG = cg
+        } else {
             return nil
         }
+
+        let size = NSSize(width: resolvedCG.width, height: resolvedCG.height)
+        return bakeBlur(onto: resolvedCG, size: size) ?? NSImage(cgImage: resolvedCG, size: size)
+    }
+
+    private nonisolated static func bakeBlur(onto cgSource: CGImage, size: NSSize) -> NSImage? {
         let ciInput = CIImage(cgImage: cgSource)
         let extent = ciInput.extent
 
@@ -102,7 +153,7 @@ final class WallpaperCache {
             finalCI = blurred
         }
 
-        guard let cgResult = ciContext.createCGImage(finalCI, from: extent) else {
+        guard let cgResult = sharedCIContext.createCGImage(finalCI, from: extent) else {
             return nil
         }
         return NSImage(cgImage: cgResult, size: size)
