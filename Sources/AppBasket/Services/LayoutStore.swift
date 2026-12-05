@@ -114,26 +114,44 @@ final class LayoutStore: ObservableObject {
         config.lastLaunchedAt[path] = now
     }
 
-    /// Reads system-wide Spotlight usage metadata (kMDItemLastUsedDate & kMDItemUseCount) for all apps.
-    func refreshUsageMetadata() {
-        var newLastUsed: [String: TimeInterval] = [:]
-        var newUseCount: [String: Int] = [:]
+    private var usageRefreshGeneration: Int = 0
 
-        for path in allScannedByPath.keys {
-            let (lastUsed, useCount) = readSpotlightUsage(forPath: path)
-            if lastUsed > 0 {
-                newLastUsed[path] = lastUsed
+    /// Reads system-wide Spotlight usage metadata (kMDItemLastUsedDate & kMDItemUseCount) asynchronously off the main thread.
+    func refreshUsageMetadata() {
+        let paths = Array(allScannedByPath.keys)
+        guard !paths.isEmpty else { return }
+        usageRefreshGeneration &+= 1
+        let gen = usageRefreshGeneration
+
+        Task.detached(priority: .userInitiated) {
+            var newLastUsed: [String: TimeInterval] = [:]
+            var newUseCount: [String: Int] = [:]
+
+            for path in paths {
+                let (lastUsed, useCount) = Self.readSpotlightUsage(forPath: path)
+                if lastUsed > 0 {
+                    newLastUsed[path] = lastUsed
+                }
+                if useCount > 0 {
+                    newUseCount[path] = useCount
+                }
             }
-            if useCount > 0 {
-                newUseCount[path] = useCount
+
+            let finalLastUsed = newLastUsed
+            let finalUseCount = newUseCount
+            await MainActor.run { [weak self] in
+                guard let self, self.usageRefreshGeneration == gen else { return }
+                let changed = (self.spotlightLastUsedCache != finalLastUsed) || (self.spotlightUseCountCache != finalUseCount)
+                self.spotlightLastUsedCache = finalLastUsed
+                self.spotlightUseCountCache = finalUseCount
+                if changed {
+                    self.objectWillChange.send()
+                }
             }
         }
-
-        spotlightLastUsedCache = newLastUsed
-        spotlightUseCountCache = newUseCount
     }
 
-    private func readSpotlightUsage(forPath path: String) -> (lastUsed: TimeInterval, useCount: Int) {
+    private nonisolated static func readSpotlightUsage(forPath path: String) -> (lastUsed: TimeInterval, useCount: Int) {
         guard let mdItem = MDItemCreate(kCFAllocatorDefault, path as CFString) else {
             return (0, 0)
         }
@@ -953,7 +971,10 @@ final class LayoutStore: ObservableObject {
     func folder(withID id: UUID) -> FolderItem? {
         for page in pages {
             for entry in page {
-                if case .folder(let f) = entry, f.id == id {
+                if case .folder(var f) = entry, f.id == id {
+                    if config.sortOption != .custom {
+                        f.apps = sortApps(f.apps, by: config.sortOption)
+                    }
                     return f
                 }
             }

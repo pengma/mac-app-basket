@@ -778,10 +778,6 @@ struct LaunchpadView: View {
                         state.currentPage = 0
                     }
                 }
-
-                Button(L10n.t("恢复默认排序", "Reset to Default Order")) {
-                    resetToDefaultOrder()
-                }
             }
 
             Button {

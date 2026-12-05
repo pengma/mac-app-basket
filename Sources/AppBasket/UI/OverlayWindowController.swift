@@ -9,10 +9,17 @@ final class PagerScrollState: ObservableObject {
 
 @MainActor
 final class OverlayState: ObservableObject {
-    @Published var currentPage: Int = LayoutStore.shared.config.lastPage {
+    private static let lastPageDefaultsKey = "AppBasket.lastPage"
+
+    @Published var currentPage: Int = {
+        if UserDefaults.standard.object(forKey: OverlayState.lastPageDefaultsKey) != nil {
+            return UserDefaults.standard.integer(forKey: OverlayState.lastPageDefaultsKey)
+        }
+        return LayoutStore.shared.config.lastPage
+    }() {
         didSet {
-            if LayoutStore.shared.config.lastPage != currentPage {
-                LayoutStore.shared.config.lastPage = currentPage
+            if oldValue != currentPage {
+                UserDefaults.standard.set(currentPage, forKey: Self.lastPageDefaultsKey)
             }
         }
     }
@@ -65,6 +72,10 @@ private final class LaunchpadPanel: NSPanel {
     override func resignKey() {
         super.resignKey()
         onResignKey?()
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -440,6 +451,9 @@ final class OverlayWindowController {
 
     func hide() {
         guard isVisible, let panel else { return }
+        if LayoutStore.shared.config.lastPage != state.currentPage {
+            LayoutStore.shared.config.lastPage = state.currentPage
+        }
         stopScreenshotMonitorTimer()
         showGeneration &+= 1
         isVisible = false
@@ -469,6 +483,9 @@ final class OverlayWindowController {
 
     /// Synchronous, animation-free teardown for crash-safe app quit & restart.
     func hideImmediately() {
+        if LayoutStore.shared.config.lastPage != state.currentPage {
+            LayoutStore.shared.config.lastPage = state.currentPage
+        }
         stopScreenshotMonitorTimer()
         isVisible = false
         state.isAppearing = false
