@@ -628,8 +628,8 @@ struct LaunchpadView: View {
             ? "arrow.up.left.and.arrow.down.right"
             : "arrow.down.right.and.arrow.up.left"
         let helpText = isWindowMode
-            ? L10n.t("切换到全屏模式", "Switch to Fullscreen Mode")
-            : L10n.t("切换到窗口模式", "Switch to Window Mode")
+            ? L10n.t("切换全屏模式", "Switch to Fullscreen Mode")
+            : L10n.t("切换窗口模式", "Switch to Window Mode")
 
         return Button {
             OverlayWindowController.shared.switchDisplayMode(to: targetMode)
@@ -646,157 +646,192 @@ struct LaunchpadView: View {
     }
 
     private func moreOptionsMenu(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
-        Menu {
-            Button {
-                onOpenAbout()
-            } label: {
-                Label(L10n.t("关于 App Basket", "About App Basket"), systemImage: "info.circle")
-            }
+        MoreOptionsMenuButton(
+            iconColor: iconColor,
+            buttonSize: buttonSize,
+            symbolSize: symbolSize,
+            isWindowMode: isWindowMode,
+            tooltipText: L10n.t("更多选项与设置", "More Options & Settings"),
+            buildMenu: { buildMoreOptionsNSMenu() }
+        )
+    }
 
-            Button {
-                onOpenSettings()
-            } label: {
-                Label(L10n.settings, systemImage: "gearshape")
-            }
-            .keyboardShortcut(",", modifiers: .command)
-
-            Divider()
-
-            // Sort By Submenu
-            Menu("\(L10n.sortBy) (\(store.config.sortOption.shortTitle))") {
-                sortMenuButton(.custom, title: L10n.sortCustom)
-
-                Menu(L10n.sortName) {
-                    sortMenuButton(.nameAsc, title: L10n.sortNameAsc)
-                    sortMenuButton(.nameDesc, title: L10n.sortNameDesc)
-                }
-
-                Menu(L10n.sortDateAdded) {
-                    sortMenuButton(.dateAddedDesc, title: L10n.sortDateNewest)
-                    sortMenuButton(.dateAddedAsc, title: L10n.sortDateOldest)
-                }
-
-                Menu(L10n.sortLastUsed) {
-                    sortMenuButton(.lastUsedDesc, title: L10n.sortLastUsedRecent)
-                    sortMenuButton(.lastUsedAsc, title: L10n.sortLastUsedOldest)
-                }
-
-                Menu(L10n.sortMostUsed) {
-                    sortMenuButton(.mostUsedDesc, title: L10n.sortMostUsedHigh)
-                    sortMenuButton(.mostUsedAsc, title: L10n.sortMostUsedLow)
-                }
-            }
-
-            Divider()
-
-            // Display Mode Submenu
-            Menu(L10n.displayMode) {
-                ForEach(DisplayMode.allCases) { mode in
-                    Button {
-                        OverlayWindowController.shared.switchDisplayMode(to: mode)
-                    } label: {
-                        if store.config.displayMode == mode {
-                            Label(mode.title, systemImage: "checkmark")
-                        } else {
-                            Text(mode.title)
-                        }
-                    }
-                }
-            }
-
-            // Browse Style Submenu (Window mode only; Fullscreen is always Paged)
-            if isWindowMode {
-                Menu(L10n.browseStyle) {
-                    ForEach(BrowseStyle.allCases) { style in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                store.config.browseStyle = style
-                            }
-                        } label: {
-                            if store.config.browseStyle == style {
-                                Label(style.title, systemImage: "checkmark")
-                            } else {
-                                Text(style.title)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
-            Menu(L10n.tidyLayout) {
-                Text(L10n.t("默认已开启自由拖拽排序：", "Drag-to-reorder is always on:"))
-                    .disabled(true)
-                Text(L10n.t("• 按住任意应用拖动到目标图标左右两侧即可移动", "• Drag an app to the left/right side of another icon to move"))
-                    .disabled(true)
-                Text(L10n.t("• 拖动到图标正中央可合并为文件夹", "• Drop onto the center of an icon to create a folder"))
-                    .disabled(true)
-                Text(L10n.t("• 拖动到屏幕左/右边缘可自动翻页跨页移动", "• Drag to the left/right screen edge to move across pages"))
-                    .disabled(true)
-                Text(L10n.t("• 全屏与窗口模式共享同一套排序并自动保存", "• Fullscreen & Window modes share and save your exact order"))
-                    .disabled(true)
-
-                Divider()
-
-                Button(L10n.t("压缩空位并整理各页", "Compact Empty Slots Across Pages")) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                        store.tidyLayout()
-                        state.currentPage = 0
-                    }
-                }
-            }
-
-            Button {
-                resetToDefaultOrder()
-            } label: {
-                Label(L10n.t("恢复默认排序", "Reset to Default Order"), systemImage: "arrow.counterclockwise")
-            }
-
-            Divider()
-
-            Button {
-                toggleLaunchAtLogin()
-            } label: {
-                if state.launchAtLogin {
-                    Label(L10n.launchAtLogin, systemImage: "checkmark")
-                } else {
-                    Text(L10n.launchAtLogin)
-                }
-            }
-
-            Button(L10n.permissionsGuide) {
-                onOpenPermissionGuide()
-            }
-
-            Button(L10n.rescanApps) {
-                IconCache.shared.clear()
-                store.rescanApps(preserveLayout: true)
-            }
-
-            Divider()
-
-            Button(L10n.restart) {
-                onRestartApp()
-            }
-
-            Button(L10n.quit) {
-                onQuitApp()
-            }
-            .keyboardShortcut("q", modifiers: .command)
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: symbolSize, weight: .regular))
-                .foregroundColor(iconColor)
-                .frame(width: buttonSize, height: buttonSize)
-                .contentShape(Circle())
+    private func buildMoreOptionsNSMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if !isWindowMode {
+            menu.appearance = NSAppearance(named: .darkAqua)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .modifier(InstantHoverTooltip(text: L10n.t("更多选项与设置", "More Options & Settings"), isWindowMode: isWindowMode, alignment: .bottomTrailing))
-        .accessibilityLabel(L10n.t("更多选项与设置", "More Options & Settings"))
+
+        let aboutItem = ActionMenuItem(
+            title: L10n.t("关于 App Basket", "About App Basket"),
+            symbolName: "info.circle",
+            handler: { onOpenAbout() }
+        )
+        menu.addItem(aboutItem)
+
+        let settingsItem = ActionMenuItem(
+            title: L10n.settings,
+            symbolName: "gearshape",
+            keyEquivalent: ",",
+            modifiers: [.command],
+            handler: { onOpenSettings() }
+        )
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        // Sort By Submenu
+        let sortRoot = NSMenuItem(title: "\(L10n.sortBy) (\(store.config.sortOption.shortTitle))", action: nil, keyEquivalent: "")
+        let sortMenu = NSMenu()
+        sortMenu.addItem(makeSortMenuItem(.custom, title: L10n.sortCustom))
+
+        let sortNameRoot = NSMenuItem(title: L10n.sortName, action: nil, keyEquivalent: "")
+        let sortNameMenu = NSMenu()
+        sortNameMenu.addItem(makeSortMenuItem(.nameAsc, title: L10n.sortNameAsc))
+        sortNameMenu.addItem(makeSortMenuItem(.nameDesc, title: L10n.sortNameDesc))
+        sortNameRoot.submenu = sortNameMenu
+        sortMenu.addItem(sortNameRoot)
+
+        let sortDateRoot = NSMenuItem(title: L10n.sortDateAdded, action: nil, keyEquivalent: "")
+        let sortDateMenu = NSMenu()
+        sortDateMenu.addItem(makeSortMenuItem(.dateAddedDesc, title: L10n.sortDateNewest))
+        sortDateMenu.addItem(makeSortMenuItem(.dateAddedAsc, title: L10n.sortDateOldest))
+        sortDateRoot.submenu = sortDateMenu
+        sortMenu.addItem(sortDateRoot)
+
+        let sortLastUsedRoot = NSMenuItem(title: L10n.sortLastUsed, action: nil, keyEquivalent: "")
+        let sortLastUsedMenu = NSMenu()
+        sortLastUsedMenu.addItem(makeSortMenuItem(.lastUsedDesc, title: L10n.sortLastUsedRecent))
+        sortLastUsedMenu.addItem(makeSortMenuItem(.lastUsedAsc, title: L10n.sortLastUsedOldest))
+        sortLastUsedRoot.submenu = sortLastUsedMenu
+        sortMenu.addItem(sortLastUsedRoot)
+
+        let sortMostUsedRoot = NSMenuItem(title: L10n.sortMostUsed, action: nil, keyEquivalent: "")
+        let sortMostUsedMenu = NSMenu()
+        sortMostUsedMenu.addItem(makeSortMenuItem(.mostUsedDesc, title: L10n.sortMostUsedHigh))
+        sortMostUsedMenu.addItem(makeSortMenuItem(.mostUsedAsc, title: L10n.sortMostUsedLow))
+        sortMostUsedRoot.submenu = sortMostUsedMenu
+        sortMenu.addItem(sortMostUsedRoot)
+
+        sortRoot.submenu = sortMenu
+        menu.addItem(sortRoot)
+
+        menu.addItem(.separator())
+
+        // Display Mode Submenu
+        let displayRoot = NSMenuItem(title: L10n.displayMode, action: nil, keyEquivalent: "")
+        let displayMenu = NSMenu()
+        for mode in DisplayMode.allCases {
+            let item = ActionMenuItem(title: mode.title) {
+                OverlayWindowController.shared.switchDisplayMode(to: mode)
+            }
+            item.state = (store.config.displayMode == mode) ? .on : .off
+            displayMenu.addItem(item)
+        }
+        displayRoot.submenu = displayMenu
+        menu.addItem(displayRoot)
+
+        // Browse Style Submenu (Window mode only; Fullscreen is always Paged)
+        if isWindowMode {
+            let browseRoot = NSMenuItem(title: L10n.browseStyle, action: nil, keyEquivalent: "")
+            let browseMenu = NSMenu()
+            for style in BrowseStyle.allCases {
+                let item = ActionMenuItem(title: style.title) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.config.browseStyle = style
+                    }
+                }
+                item.state = (store.config.browseStyle == style) ? .on : .off
+                browseMenu.addItem(item)
+            }
+            browseRoot.submenu = browseMenu
+            menu.addItem(browseRoot)
+        }
+
+        menu.addItem(.separator())
+
+        // Tidy Layout Submenu
+        let tidyRoot = NSMenuItem(title: L10n.tidyLayout, action: nil, keyEquivalent: "")
+        let tidyMenu = NSMenu()
+        tidyMenu.autoenablesItems = false
+        let tidyTips = [
+            L10n.t("默认已开启自由拖拽排序：", "Drag-to-reorder is always on:"),
+            L10n.t("• 按住任意应用拖动到目标图标左右两侧即可移动", "• Drag an app to the left/right side of another icon to move"),
+            L10n.t("• 拖动到图标正中央可合并为文件夹", "• Drop onto the center of an icon to create a folder"),
+            L10n.t("• 拖动到屏幕左/右边缘可自动翻页跨页移动", "• Drag to the left/right screen edge to move across pages"),
+            L10n.t("• 全屏与窗口模式共享同一套排序并自动保存", "• Fullscreen & Window modes share and save your exact order")
+        ]
+        for tip in tidyTips {
+            let tipItem = NSMenuItem(title: tip, action: nil, keyEquivalent: "")
+            tipItem.isEnabled = false
+            tidyMenu.addItem(tipItem)
+        }
+        tidyMenu.addItem(.separator())
+        tidyMenu.addItem(ActionMenuItem(title: L10n.t("压缩空位并整理各页", "Compact Empty Slots Across Pages")) {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                store.tidyLayout()
+                state.currentPage = 0
+            }
+        })
+        tidyRoot.submenu = tidyMenu
+        menu.addItem(tidyRoot)
+
+        // Reset to Default Order (plain text, no left icon)
+        menu.addItem(ActionMenuItem(title: L10n.t("恢复默认排序", "Reset to Default Order")) {
+            resetToDefaultOrder()
+        })
+
+        menu.addItem(.separator())
+
+        // Launch at Login (no left icon, classic Apple Settings NSSwitch on the right)
+        let currentLaunchAtLogin = (SMAppService.mainApp.status == .enabled)
+        state.launchAtLogin = currentLaunchAtLogin
+        let launchItem = NSMenuItem()
+        launchItem.view = MenuSwitchRowView(
+            title: L10n.launchAtLogin,
+            isOn: currentLaunchAtLogin,
+            onToggle: { _ in
+                toggleLaunchAtLogin()
+                return state.launchAtLogin
+            }
+        )
+        menu.addItem(launchItem)
+
+        menu.addItem(ActionMenuItem(title: L10n.permissionsGuide) {
+            onOpenPermissionGuide()
+        })
+
+        menu.addItem(ActionMenuItem(title: L10n.rescanApps) {
+            IconCache.shared.clear()
+            store.rescanApps(preserveLayout: true)
+        })
+
+        menu.addItem(.separator())
+
+        menu.addItem(ActionMenuItem(title: L10n.restart) {
+            onRestartApp()
+        })
+
+        menu.addItem(ActionMenuItem(
+            title: L10n.quit,
+            keyEquivalent: "q",
+            modifiers: [.command],
+            handler: { onQuitApp() }
+        ))
+
+        return menu
+    }
+
+    private func makeSortMenuItem(_ option: SortOption, title: String) -> NSMenuItem {
+        let item = ActionMenuItem(title: title) {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                store.config.sortOption = option
+                state.currentPage = 0
+            }
+        }
+        item.state = (store.config.sortOption == option) ? .on : .off
+        return item
     }
 
     private func resetToDefaultOrder() {
@@ -826,20 +861,7 @@ struct LaunchpadView: View {
         state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
     }
 
-    private func sortMenuButton(_ option: SortOption, title: String) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                store.config.sortOption = option
-                state.currentPage = 0
-            }
-        } label: {
-            if store.config.sortOption == option {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
-    }
+
 
     // MARK: - Paged Grid (Native Apple NSScrollView + ViewAligned ScrollTargetBehavior)
 
@@ -1596,6 +1618,206 @@ private struct InstantHoverTooltip: ViewModifier {
                         .zIndex(200)
                 }
             }
+    }
+}
+
+// MARK: - Native AppKit More Options Menu (with Classic Apple Settings NSSwitch)
+
+@MainActor
+private final class MenuAnchorBox: ObservableObject {
+    weak var view: NSView?
+}
+
+private final class FlippedAnchorNSView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let box: MenuAnchorBox
+
+    func makeNSView(context: Context) -> NSView {
+        let view = FlippedAnchorNSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        box.view = nsView
+    }
+}
+
+private struct MoreOptionsMenuButton: View {
+    let iconColor: Color
+    let buttonSize: CGFloat
+    let symbolSize: CGFloat
+    let isWindowMode: Bool
+    let tooltipText: String
+    let buildMenu: () -> NSMenu
+
+    @StateObject private var anchorBox = MenuAnchorBox()
+
+    var body: some View {
+        Button {
+            guard let anchorView = anchorBox.view else { return }
+            let menu = buildMenu()
+            menu.popUp(
+                positioning: nil,
+                at: NSPoint(x: 0, y: anchorView.bounds.height + 6),
+                in: anchorView
+            )
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: symbolSize, weight: .regular))
+                .foregroundColor(iconColor)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchorView(box: anchorBox))
+        .modifier(InstantHoverTooltip(text: tooltipText, isWindowMode: isWindowMode, alignment: .bottomTrailing))
+        .accessibilityLabel(tooltipText)
+    }
+}
+
+private final class ActionMenuItem: NSMenuItem {
+    private var handler: (() -> Void)?
+
+    init(
+        title: String,
+        symbolName: String? = nil,
+        keyEquivalent: String = "",
+        modifiers: NSEvent.ModifierFlags = [],
+        handler: @escaping () -> Void
+    ) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: keyEquivalent)
+        self.target = self
+        if !modifiers.isEmpty {
+            self.keyEquivalentModifierMask = modifiers
+        }
+        if let symbolName {
+            self.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        }
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func invoke() {
+        handler?()
+    }
+}
+
+private final class MenuSwitchRowView: NSView {
+    private let titleLabel: NSTextField
+    private let switchControl: NSSwitch
+    private let highlightLayer = CALayer()
+    private let onToggle: (Bool) -> Bool
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+
+    init(title: String, isOn: Bool, onToggle: @escaping (Bool) -> Bool) {
+        self.onToggle = onToggle
+        self.titleLabel = NSTextField(labelWithString: title)
+        self.switchControl = NSSwitch()
+        super.init(frame: NSRect(x: 0, y: 0, width: 224, height: 28))
+
+        wantsLayer = true
+        autoresizingMask = [.width]
+
+        highlightLayer.cornerRadius = 5
+        highlightLayer.backgroundColor = NSColor.clear.cgColor
+        layer?.addSublayer(highlightLayer)
+
+        titleLabel.font = NSFont.menuFont(ofSize: 0)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        switchControl.controlSize = .small
+        switchControl.state = isOn ? .on : .off
+        switchControl.target = self
+        switchControl.action = #selector(switchChanged(_:))
+        switchControl.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(titleLabel)
+        addSubview(switchControl)
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: switchControl.leadingAnchor, constant: -16),
+
+            switchControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            switchControl.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        highlightLayer.frame = bounds.insetBy(dx: 5, dy: 1)
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+        updateHighlight()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+        updateHighlight()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point) else {
+            super.mouseUp(with: event)
+            return
+        }
+        if !switchControl.frame.contains(point) {
+            switchControl.performClick(nil)
+        }
+    }
+
+    private func updateHighlight() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        highlightLayer.backgroundColor = isHovered
+            ? NSColor.labelColor.withAlphaComponent(0.11).cgColor
+            : NSColor.clear.cgColor
+        CATransaction.commit()
+    }
+
+    @objc private func switchChanged(_ sender: NSSwitch) {
+        let actualState = onToggle(sender.state == .on)
+        sender.state = actualState ? .on : .off
     }
 }
 
