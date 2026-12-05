@@ -320,6 +320,11 @@ struct SettingsView: View {
                     Button(L10n.resetDefaultLayout, role: .destructive) {
                         IconCache.shared.clear()
                         store.resetToDefaultLayout()
+                        overlayState.openFolderID = nil
+                        overlayState.autoFocusFolderTitle = false
+                        overlayState.isJiggleMode = false
+                        overlayState.selectedAppPathsForFolder = []
+                        overlayState.currentPage = 0
                         showTransientStatus(L10n.statusResetLayout)
                     }
                 }

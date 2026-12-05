@@ -9,7 +9,13 @@ final class PagerScrollState: ObservableObject {
 
 @MainActor
 final class OverlayState: ObservableObject {
-    @Published var currentPage: Int = 0
+    @Published var currentPage: Int = LayoutStore.shared.config.lastPage {
+        didSet {
+            if LayoutStore.shared.config.lastPage != currentPage {
+                LayoutStore.shared.config.lastPage = currentPage
+            }
+        }
+    }
     @Published var searchText: String = ""
     @Published var openFolderID: UUID? = nil
     @Published var autoFocusFolderTitle: Bool = false
@@ -346,9 +352,17 @@ final class OverlayWindowController {
 
         state.resetTransientState()
         state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        switch LayoutStore.shared.config.sortOption {
+        case .lastUsedDesc, .lastUsedAsc, .mostUsedDesc, .mostUsedAsc:
+            LayoutStore.shared.refreshUsageMetadata()
+        default:
+            break
+        }
         let maxPage = max(0, LayoutStore.shared.displayedPages().count - 1)
         if state.currentPage > maxPage {
             state.currentPage = maxPage
+        } else if state.currentPage < 0 {
+            state.currentPage = 0
         }
 
         showGeneration &+= 1
@@ -509,9 +523,16 @@ final class OverlayWindowController {
             } else if self.state.renamingApp != nil {
                 self.state.renamingApp = nil
             } else if self.state.openFolderID != nil {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                    self.state.openFolderID = nil
-                    self.state.autoFocusFolderTitle = false
+                if self.state.isJiggleMode {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        self.state.isJiggleMode = false
+                        self.state.selectedAppPathsForFolder = []
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                        self.state.openFolderID = nil
+                        self.state.autoFocusFolderTitle = false
+                    }
                 }
             } else if self.state.isJiggleMode {
                 withAnimation(.easeOut(duration: 0.18)) {

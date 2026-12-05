@@ -462,7 +462,9 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
 
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    jiggleModeToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
+                    browseStyleToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
                     displayModeToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
                     moreOptionsMenu(iconColor: .secondary, buttonSize: 26, symbolSize: 19)
                 }
@@ -580,14 +582,15 @@ struct LaunchpadView: View {
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
+                jiggleModeToggleButton(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 13.5)
                 displayModeToggleButton(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 13)
                 moreOptionsMenu(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 16.5)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .frame(width: 336)
+        .frame(width: 400)
         .background(
             LiquidGlassSurface(
                 cornerRadius: 20,
@@ -602,6 +605,56 @@ struct LaunchpadView: View {
             )
             .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
         )
+    }
+
+    private func jiggleModeToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
+        let isActive = state.isJiggleMode
+        let helpText = isActive
+            ? L10n.t("退出整理 / 抖动模式", "Exit Organize / Jiggle Mode")
+            : L10n.t("快捷整理 / 抖动模式", "Quick Organize / Jiggle Mode")
+
+        return Button {
+            dragState.endDrag()
+            withAnimation(.easeInOut(duration: 0.16)) {
+                state.isJiggleMode.toggle()
+                if !state.isJiggleMode {
+                    state.selectedAppPathsForFolder = []
+                }
+            }
+        } label: {
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundColor(isActive ? .accentColor : iconColor)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+    }
+
+    private func browseStyleToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
+        let isScroll = (store.config.browseStyle == .scroll)
+        let targetStyle: BrowseStyle = isScroll ? .paged : .scroll
+        let symbolName = isScroll ? "rectangle.split.2x1" : "rectangle.grid.1x2"
+        let helpText = isScroll
+            ? L10n.t("切换到分页浏览", "Switch to Paged Mode")
+            : L10n.t("切换到滚动浏览", "Switch to Scroll Mode")
+
+        return Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                store.config.browseStyle = targetStyle
+            }
+        } label: {
+            Image(systemName: symbolName)
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundColor(iconColor)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
     }
 
     private func displayModeToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
@@ -726,12 +779,15 @@ struct LaunchpadView: View {
                     }
                 }
 
-                Button(L10n.t("恢复默认排列布局", "Reset to Default Layout")) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                        store.resetToDefaultLayout()
-                        state.currentPage = 0
-                    }
+                Button(L10n.t("恢复默认排序", "Reset to Default Order")) {
+                    resetToDefaultOrder()
                 }
+            }
+
+            Button {
+                resetToDefaultOrder()
+            } label: {
+                Label(L10n.t("恢复默认排序", "Reset to Default Order"), systemImage: "arrow.counterclockwise")
             }
 
             Divider()
@@ -776,6 +832,19 @@ struct LaunchpadView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+
+    private func resetToDefaultOrder() {
+        IconCache.shared.clear()
+        dragState.endDrag()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            store.resetToDefaultLayout()
+            state.openFolderID = nil
+            state.autoFocusFolderTitle = false
+            state.isJiggleMode = false
+            state.selectedAppPathsForFolder = []
+            state.currentPage = 0
+        }
     }
 
     private func toggleLaunchAtLogin() {
@@ -1498,7 +1567,23 @@ struct LaunchpadView: View {
 @MainActor
 private final class TileVisualState: ObservableObject {
     @Published var isHovering = false
-    @Published var jiggleAngle: Double = 0
+}
+
+private struct JiggleModifier: ViewModifier {
+    let isActive: Bool
+    let phase: Double
+
+    func body(content: Content) -> some View {
+        if isActive {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let angle = sin(t * 24.0 + (phase > 0 ? 0.0 : .pi)) * 2.2
+                content.rotationEffect(.degrees(angle))
+            }
+        } else {
+            content.rotationEffect(.degrees(0))
+        }
+    }
 }
 
 private struct GridEntryTile: View {
@@ -1602,7 +1687,7 @@ private struct GridEntryTile: View {
                         .transition(.scale.combined(with: .opacity))
                     }
                 }
-                .rotationEffect(.degrees(isJiggleMode ? visual.jiggleAngle : 0))
+                .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
 
                 Text(store.displayName(for: entry))
                     .font(.system(size: isWindowMode ? 12.5 : 13, weight: .regular))
@@ -1630,12 +1715,6 @@ private struct GridEntryTile: View {
             .contextMenu {
                 contextMenuContent
             }
-            .onChange(of: isJiggleMode) { _, active in
-                updateJiggleAnimation(active)
-            }
-            .onAppear {
-                updateJiggleAnimation(isJiggleMode)
-            }
 
             if let dragState {
                 TileDropHighlightOverlay(
@@ -1644,19 +1723,6 @@ private struct GridEntryTile: View {
                     iconSize: iconSize,
                     isWindowMode: isWindowMode
                 )
-            }
-        }
-    }
-
-    private func updateJiggleAnimation(_ active: Bool) {
-        if active {
-            visual.jiggleAngle = -2.2 * jigglePhase
-            withAnimation(.easeInOut(duration: 0.13).repeatForever(autoreverses: true)) {
-                visual.jiggleAngle = 2.2 * jigglePhase
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.12)) {
-                visual.jiggleAngle = 0
             }
         }
     }
@@ -2195,7 +2261,7 @@ private struct FolderAppTile: View {
                     .transition(.scale.combined(with: .opacity))
                 }
             }
-            .rotationEffect(.degrees(isJiggleMode ? visual.jiggleAngle : 0))
+            .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
 
             Text(store.displayName(for: app))
                 .font(.system(size: 13))
@@ -2303,25 +2369,6 @@ private struct FolderAppTile: View {
             }
             .disabled(!AppActionService.isUninstallable(app))
         }
-        .onChange(of: isJiggleMode) { _, active in
-            updateJiggleAnimation(active)
-        }
-        .onAppear {
-            updateJiggleAnimation(isJiggleMode)
-        }
-    }
-
-    private func updateJiggleAnimation(_ active: Bool) {
-        if active {
-            visual.jiggleAngle = -2.2 * jigglePhase
-            withAnimation(.easeInOut(duration: 0.13).repeatForever(autoreverses: true)) {
-                visual.jiggleAngle = 2.2 * jigglePhase
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.12)) {
-                visual.jiggleAngle = 0
-            }
-        }
     }
 }
 
@@ -2340,77 +2387,39 @@ private struct FolderModalView: View {
     @StateObject private var editState = FolderEditState()
     @FocusState private var isTitleFocused: Bool
 
+    private var isTitleEditable: Bool {
+        state.isJiggleMode || editState.isEditingTitle
+    }
+
     var body: some View {
         VStack(spacing: 20) {
             ZStack {
-                if editState.isEditingTitle {
-                    HStack(spacing: 8) {
-                        TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundColor(.white)
-                            .multilineTextAlignment(.center)
-                            .focused($isTitleFocused)
-                            .onSubmit {
-                                commitFolderName()
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color.white.opacity(0.18))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
-                                    )
-                            )
-                            .frame(width: 260)
-
-                        Button(L10n.done) {
+                if isTitleEditable {
+                    TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .focused($isTitleFocused)
+                        .onSubmit {
                             commitFolderName()
+                            isTitleFocused = false
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.white.opacity(0.18))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
+                                )
+                        )
+                        .frame(width: 260)
                 } else {
-                    Button {
-                        editState.folderName = folder.name
-                        editState.isEditingTitle = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            isTitleFocused = true
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(folder.name)
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundColor(.white)
-                            Image(systemName: "pencil")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.white.opacity(0.6))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if state.isJiggleMode {
-                    HStack {
-                        Spacer()
-                        Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                state.isJiggleMode = false
-                                state.selectedAppPathsForFolder = []
-                            }
-                        } label: {
-                            Text(L10n.done)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(Color.accentColor)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    Text(folder.name)
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundColor(.white)
                 }
             }
             .frame(maxWidth: 960)
@@ -2422,10 +2431,15 @@ private struct FolderModalView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             if state.isJiggleMode {
+                                commitFolderName()
+                                isTitleFocused = false
                                 withAnimation(.easeOut(duration: 0.18)) {
                                     state.isJiggleMode = false
                                     state.selectedAppPathsForFolder = []
                                 }
+                            } else if editState.isEditingTitle {
+                                commitFolderName()
+                                isTitleFocused = false
                             }
                         }
                         .onLongPressGesture(minimumDuration: 0.45) {
@@ -2489,18 +2503,37 @@ private struct FolderModalView: View {
         .padding(.horizontal, 40)
         .onAppear {
             editState.folderName = folder.name
-            if state.autoFocusFolderTitle {
-                editState.isEditingTitle = true
+            if state.autoFocusFolderTitle || state.isJiggleMode {
+                editState.isEditingTitle = state.autoFocusFolderTitle
                 state.autoFocusFolderTitle = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                     isTitleFocused = true
                 }
             }
         }
+        .onChange(of: state.isJiggleMode) { _, active in
+            if active {
+                editState.folderName = folder.name
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    isTitleFocused = true
+                }
+            } else {
+                commitFolderName()
+                isTitleFocused = false
+            }
+        }
+        .onDisappear {
+            if isTitleEditable {
+                commitFolderName()
+            }
+        }
     }
 
     private func commitFolderName() {
-        store.renameFolder(folderID: folder.id, newName: editState.folderName)
+        let trimmed = editState.folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != folder.name {
+            store.renameFolder(folderID: folder.id, newName: trimmed)
+        }
         editState.isEditingTitle = false
     }
 }

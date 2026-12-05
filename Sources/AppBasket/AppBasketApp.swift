@@ -64,6 +64,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setupMenuBar()
         startWatchingOwnAppBundle()
 
+        // Track launches from Dock/Spotlight/Finder so "Last Used" and "Usage Frequency" stay accurate
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let bundleURL = app.bundleURL,
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+            let path = bundleURL.path
+            Task { @MainActor in
+                LayoutStore.shared.recordExternalLaunch(bundlePath: path)
+            }
+        }
+
         // Wire Overlay callbacks
         let overlay = OverlayWindowController.shared
         overlay.onOpenSettings = { [weak self] in self?.openSettings() }
@@ -218,6 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard !isTearingDown else { return }
         isTearingDown = true
 
+        LayoutStore.shared.saveAll()
+
         bundleWatchSource?.cancel()
         bundleWatchSource = nil
 
@@ -347,6 +364,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         rescanItem.target = self
         appMenu.addItem(rescanItem)
 
+        let resetDefaultItem = NSMenuItem(title: L10n.t("恢复默认排序", "Reset to Default Order"), action: #selector(resetDefaultLayout), keyEquivalent: "")
+        resetDefaultItem.target = self
+        appMenu.addItem(resetDefaultItem)
+
         let restartItem = NSMenuItem(title: L10n.restart, action: #selector(restartApp), keyEquivalent: "")
         restartItem.target = self
         appMenu.addItem(restartItem)
@@ -421,6 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.rescanApps, action: #selector(rescanApps), keyEquivalent: "r")
+        menu.addItem(withTitle: L10n.t("恢复默认排序", "Reset to Default Order"), action: #selector(resetDefaultLayout), keyEquivalent: "")
         menu.addItem(withTitle: L10n.restart, action: #selector(restartApp), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.quitAppBasket, action: #selector(quitApp), keyEquivalent: "q")
@@ -578,6 +600,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let maxPage = max(0, LayoutStore.shared.displayedPages().count - 1)
         if OverlayWindowController.shared.state.currentPage > maxPage {
             OverlayWindowController.shared.state.currentPage = maxPage
+        }
+    }
+
+    @objc private func resetDefaultLayout() {
+        IconCache.shared.clear()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            LayoutStore.shared.resetToDefaultLayout()
+            let state = OverlayWindowController.shared.state
+            state.openFolderID = nil
+            state.autoFocusFolderTitle = false
+            state.isJiggleMode = false
+            state.selectedAppPathsForFolder = []
+            state.currentPage = 0
         }
     }
 

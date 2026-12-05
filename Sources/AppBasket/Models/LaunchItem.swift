@@ -265,6 +265,7 @@ struct PinchPadConfig: Codable, Equatable {
     var hotCorner: HotCornerOption = .off
     var menuBarIconStyle: MenuBarIconStyle = .grid
     var dockMenuMode: DockMenuMode = .allApps
+    var lastPage: Int = 0
     var launchCounts: [String: Int] = [:]
     var lastLaunchedAt: [String: TimeInterval] = [:]
 
@@ -297,6 +298,7 @@ struct PinchPadConfig: Codable, Equatable {
         hotCorner = try c.decodeIfPresent(HotCornerOption.self, forKey: .hotCorner) ?? .off
         menuBarIconStyle = try c.decodeIfPresent(MenuBarIconStyle.self, forKey: .menuBarIconStyle) ?? .grid
         dockMenuMode = try c.decodeIfPresent(DockMenuMode.self, forKey: .dockMenuMode) ?? .allApps
+        lastPage = try c.decodeIfPresent(Int.self, forKey: .lastPage) ?? 0
         launchCounts = try c.decodeIfPresent([String: Int].self, forKey: .launchCounts) ?? [:]
         lastLaunchedAt = try c.decodeIfPresent([String: TimeInterval].self, forKey: .lastLaunchedAt) ?? [:]
     }

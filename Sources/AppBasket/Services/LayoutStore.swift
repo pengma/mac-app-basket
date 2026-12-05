@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreServices
 
 @MainActor
 final class LayoutStore: ObservableObject {
@@ -8,15 +9,28 @@ final class LayoutStore: ObservableObject {
     @Published var pages: [[GridEntry]] = []
     @Published var config: PinchPadConfig = PinchPadConfig() {
         didSet {
+            guard !isLoadingConfig else { return }
             saveConfig()
             if oldValue.gridDensity != config.gridDensity {
                 rebalancePages()
             }
+            if oldValue.sortOption != config.sortOption {
+                switch config.sortOption {
+                case .lastUsedDesc, .lastUsedAsc, .mostUsedDesc, .mostUsedAsc:
+                    refreshUsageMetadata()
+                default:
+                    break
+                }
+            }
         }
     }
 
+    private var isLoadingConfig = false
     private var allScannedByPath: [String: AppItem] = [:]
     private var addedDateCache: [String: TimeInterval] = [:]
+    private var spotlightLastUsedCache: [String: TimeInterval] = [:]
+    private var spotlightUseCountCache: [String: Int] = [:]
+    private var recentDirectLaunchTimestamps: [String: TimeInterval] = [:]
     let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -41,7 +55,9 @@ final class LayoutStore: ObservableObject {
               let decoded = try? JSONDecoder().decode(PinchPadConfig.self, from: data) else {
             return
         }
+        isLoadingConfig = true
         config = decoded
+        isLoadingConfig = false
     }
 
     private func saveConfig() {
@@ -56,12 +72,85 @@ final class LayoutStore: ObservableObject {
         try? data.write(to: layoutFileURL, options: .atomic)
     }
 
+    func saveAll() {
+        saveConfig()
+        saveLayout()
+    }
+
     // MARK: - Usage Tracking & Dynamic Sorting
 
     func recordLaunch(of app: AppItem) {
         let path = app.bundlePath
-        config.launchCounts[path] = (config.launchCounts[path] ?? 0) + 1
-        config.lastLaunchedAt[path] = Date().timeIntervalSince1970
+        let now = Date().timeIntervalSince1970
+        recentDirectLaunchTimestamps[path] = now
+        let currentBest = max(config.launchCounts[path] ?? 0, spotlightUseCountCache[path] ?? 0)
+        config.launchCounts[path] = currentBest + 1
+        config.lastLaunchedAt[path] = now
+    }
+
+    /// Records launches triggered outside App Basket (Dock, Spotlight, Finder) while App Basket is running.
+    func recordExternalLaunch(bundlePath: String) {
+        guard !bundlePath.isEmpty else { return }
+        let standardized = URL(fileURLWithPath: bundlePath).standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath().path
+        let matchedPath: String?
+        if allScannedByPath[standardized] != nil {
+            matchedPath = standardized
+        } else if allScannedByPath[resolved] != nil {
+            matchedPath = resolved
+        } else {
+            matchedPath = allScannedByPath.keys.first {
+                URL(fileURLWithPath: $0).resolvingSymlinksInPath().path == resolved
+            }
+        }
+        guard let path = matchedPath else { return }
+
+        let now = Date().timeIntervalSince1970
+        if let directTs = recentDirectLaunchTimestamps[path], (now - directTs) < 2.5 {
+            return
+        }
+        let currentBest = max(config.launchCounts[path] ?? 0, spotlightUseCountCache[path] ?? 0)
+        config.launchCounts[path] = currentBest + 1
+        config.lastLaunchedAt[path] = now
+    }
+
+    /// Reads system-wide Spotlight usage metadata (kMDItemLastUsedDate & kMDItemUseCount) for all apps.
+    func refreshUsageMetadata() {
+        var newLastUsed: [String: TimeInterval] = [:]
+        var newUseCount: [String: Int] = [:]
+
+        for path in allScannedByPath.keys {
+            let (lastUsed, useCount) = readSpotlightUsage(forPath: path)
+            if lastUsed > 0 {
+                newLastUsed[path] = lastUsed
+            }
+            if useCount > 0 {
+                newUseCount[path] = useCount
+            }
+        }
+
+        spotlightLastUsedCache = newLastUsed
+        spotlightUseCountCache = newUseCount
+    }
+
+    private func readSpotlightUsage(forPath path: String) -> (lastUsed: TimeInterval, useCount: Int) {
+        guard let mdItem = MDItemCreate(kCFAllocatorDefault, path as CFString) else {
+            return (0, 0)
+        }
+        var lastUsed: TimeInterval = 0
+        if let date = MDItemCopyAttribute(mdItem, kMDItemLastUsedDate) as? Date {
+            let ts = date.timeIntervalSince1970
+            if ts > 0 {
+                lastUsed = ts
+            }
+        }
+        var useCount = 0
+        if let num = MDItemCopyAttribute(mdItem, "kMDItemUseCount" as CFString) as? NSNumber {
+            useCount = max(0, num.intValue)
+        } else if let dates = MDItemCopyAttribute(mdItem, "kMDItemUsedDates" as CFString) as? [Date] {
+            useCount = dates.count
+        }
+        return (lastUsed, useCount)
     }
 
     private func addedTimestamp(for entry: GridEntry) -> TimeInterval {
@@ -83,27 +172,104 @@ final class LayoutStore: ObservableObject {
         return ts
     }
 
+    private func lastUsedTimestamp(forPath path: String) -> TimeInterval {
+        max(config.lastLaunchedAt[path] ?? 0, spotlightLastUsedCache[path] ?? 0)
+    }
+
+    private func usageCount(forPath path: String) -> Int {
+        max(config.launchCounts[path] ?? 0, spotlightUseCountCache[path] ?? 0)
+    }
+
     private func lastUsedTimestamp(for entry: GridEntry) -> TimeInterval {
         switch entry {
         case .app(let app):
-            return config.lastLaunchedAt[app.bundlePath] ?? 0
+            return lastUsedTimestamp(forPath: app.bundlePath)
         case .folder(let folder):
-            return folder.apps.map { config.lastLaunchedAt[$0.bundlePath] ?? 0 }.max() ?? 0
+            return folder.apps.map { lastUsedTimestamp(forPath: $0.bundlePath) }.max() ?? 0
         }
     }
 
     private func usageCount(for entry: GridEntry) -> Int {
         switch entry {
         case .app(let app):
-            return config.launchCounts[app.bundlePath] ?? 0
+            return usageCount(forPath: app.bundlePath)
         case .folder(let folder):
-            return folder.apps.reduce(0) { $0 + (config.launchCounts[$1.bundlePath] ?? 0) }
+            return folder.apps.map { usageCount(forPath: $0.bundlePath) }.max() ?? 0
+        }
+    }
+
+    private func sortApps(_ apps: [AppItem], by option: SortOption) -> [AppItem] {
+        switch option {
+        case .custom:
+            return apps
+        case .nameAsc:
+            return apps.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
+        case .nameDesc:
+            return apps.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
+        case .dateAddedDesc:
+            return apps.sorted {
+                let t0 = addedTimestamp(forPath: $0.bundlePath), t1 = addedTimestamp(forPath: $1.bundlePath)
+                if t0 != t1 { return t0 > t1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
+        case .dateAddedAsc:
+            return apps.sorted {
+                let t0 = addedTimestamp(forPath: $0.bundlePath), t1 = addedTimestamp(forPath: $1.bundlePath)
+                if t0 != t1 { return t0 < t1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
+        case .lastUsedDesc:
+            return apps.sorted {
+                let t0 = lastUsedTimestamp(forPath: $0.bundlePath), t1 = lastUsedTimestamp(forPath: $1.bundlePath)
+                if t0 != t1 { return t0 > t1 }
+                let c0 = usageCount(forPath: $0.bundlePath), c1 = usageCount(forPath: $1.bundlePath)
+                if c0 != c1 { return c0 > c1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
+        case .lastUsedAsc:
+            return apps.sorted {
+                let t0 = lastUsedTimestamp(forPath: $0.bundlePath), t1 = lastUsedTimestamp(forPath: $1.bundlePath)
+                if t0 != t1 { return t0 < t1 }
+                let c0 = usageCount(forPath: $0.bundlePath), c1 = usageCount(forPath: $1.bundlePath)
+                if c0 != c1 { return c0 < c1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
+        case .mostUsedDesc:
+            return apps.sorted {
+                let c0 = usageCount(forPath: $0.bundlePath), c1 = usageCount(forPath: $1.bundlePath)
+                if c0 != c1 { return c0 > c1 }
+                let t0 = lastUsedTimestamp(forPath: $0.bundlePath), t1 = lastUsedTimestamp(forPath: $1.bundlePath)
+                if t0 != t1 { return t0 > t1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
+        case .mostUsedAsc:
+            return apps.sorted {
+                let c0 = usageCount(forPath: $0.bundlePath), c1 = usageCount(forPath: $1.bundlePath)
+                if c0 != c1 { return c0 < c1 }
+                let t0 = lastUsedTimestamp(forPath: $0.bundlePath), t1 = lastUsedTimestamp(forPath: $1.bundlePath)
+                if t0 != t1 { return t0 < t1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
         }
     }
 
     func displayedFlatEntries() -> [GridEntry] {
-        let flat = pages.flatMap { $0 }
-        switch config.sortOption {
+        let option = config.sortOption
+        if option == .custom {
+            return pages.flatMap { $0 }
+        }
+
+        let flat: [GridEntry] = pages.flatMap { $0 }.map { entry in
+            switch entry {
+            case .app:
+                return entry
+            case .folder(var folder):
+                folder.apps = sortApps(folder.apps, by: option)
+                return .folder(folder)
+            }
+        }
+
+        switch option {
         case .custom:
             return flat
         case .nameAsc:
@@ -111,23 +277,47 @@ final class LayoutStore: ObservableObject {
         case .nameDesc:
             return flat.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
         case .dateAddedDesc:
-            return flat.sorted { addedTimestamp(for: $0) > addedTimestamp(for: $1) }
+            return flat.sorted {
+                let t0 = addedTimestamp(for: $0), t1 = addedTimestamp(for: $1)
+                if t0 != t1 { return t0 > t1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
         case .dateAddedAsc:
-            return flat.sorted { addedTimestamp(for: $0) < addedTimestamp(for: $1) }
+            return flat.sorted {
+                let t0 = addedTimestamp(for: $0), t1 = addedTimestamp(for: $1)
+                if t0 != t1 { return t0 < t1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
         case .lastUsedDesc:
-            return flat.sorted { lastUsedTimestamp(for: $0) > lastUsedTimestamp(for: $1) }
+            return flat.sorted {
+                let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
+                if t0 != t1 { return t0 > t1 }
+                let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
+                if c0 != c1 { return c0 > c1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
         case .lastUsedAsc:
-            return flat.sorted { lastUsedTimestamp(for: $0) < lastUsedTimestamp(for: $1) }
+            return flat.sorted {
+                let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
+                if t0 != t1 { return t0 < t1 }
+                let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
+                if c0 != c1 { return c0 < c1 }
+                return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
+            }
         case .mostUsedDesc:
             return flat.sorted {
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
                 if c0 != c1 { return c0 > c1 }
+                let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
+                if t0 != t1 { return t0 > t1 }
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .mostUsedAsc:
             return flat.sorted {
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
                 if c0 != c1 { return c0 < c1 }
+                let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
+                if t0 != t1 { return t0 < t1 }
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         }
@@ -361,6 +551,7 @@ final class LayoutStore: ObservableObject {
         let scanned = AppScanner.scanAllApps()
         let allScanned = scanned.allApps
         allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
+        refreshUsageMetadata()
 
         let hidden = config.hiddenBundlePaths
         let visibleMain = scanned.mainApps.filter { !hidden.contains($0.bundlePath) }
@@ -442,6 +633,8 @@ final class LayoutStore: ObservableObject {
 
     func resetToDefaultLayout() {
         config.sortOption = .custom
+        config.lastPage = 0
+        pages = []
         rescanApps(preserveLayout: false)
     }
 
