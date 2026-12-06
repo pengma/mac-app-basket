@@ -412,7 +412,7 @@ struct SettingsView: View {
     // MARK: - About Tab
 
     private var aboutTab: some View {
-        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
         let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return VStack(spacing: 14) {
             Spacer()
