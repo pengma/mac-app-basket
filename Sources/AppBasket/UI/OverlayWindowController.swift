@@ -345,6 +345,8 @@ final class OverlayWindowController {
 
         state.resetTransientState()
         state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        // Asynchronously detect newly installed / uninstalled apps without blocking the open animation
+        LayoutStore.shared.refreshInstalledAppsInBackground()
         switch LayoutStore.shared.config.sortOption {
         case .lastUsedDesc, .lastUsedAsc, .mostUsedDesc, .mostUsedAsc:
             LayoutStore.shared.refreshUsageMetadata()

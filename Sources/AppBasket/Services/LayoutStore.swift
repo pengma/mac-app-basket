@@ -31,6 +31,11 @@ final class LayoutStore: ObservableObject {
     private var spotlightLastUsedCache: [String: TimeInterval] = [:]
     private var spotlightUseCountCache: [String: Int] = [:]
     private var recentDirectLaunchTimestamps: [String: TimeInterval] = [:]
+    private var directoryWatcherSources: [DispatchSourceFileSystemObject] = []
+    private var watchedDirectoryPaths: Set<String> = []
+    private let watcherQueue = DispatchQueue(label: "com.appbasket.appdir.watcher", qos: .utility)
+    private var pendingWatcherRescanWorkItem: DispatchWorkItem?
+    private var backgroundScanGeneration: Int = 0
     let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -46,6 +51,7 @@ final class LayoutStore: ObservableObject {
 
         loadConfig()
         loadOrInitializeLayout()
+        startDirectoryWatchers()
     }
 
     // MARK: - Persistence
@@ -564,9 +570,89 @@ final class LayoutStore: ObservableObject {
         return result
     }
 
+    /// Watches standard macOS Applications folders with zero-CPU kernel kqueue notifications
+    /// so newly installed or uninstalled apps appear automatically.
+    private func startDirectoryWatchers() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let dirs = [
+            "/Applications",
+            "/Applications/Utilities",
+            "\(home)/Applications",
+            "\(home)/Applications/Chrome Apps.localized",
+            "\(home)/Applications/Safari Web Apps"
+        ]
+        for dir in dirs {
+            guard !watchedDirectoryPaths.contains(dir) else { continue }
+            let fd = open(dir, O_EVTONLY)
+            guard fd >= 0 else { continue }
+            watchedDirectoryPaths.insert(dir)
+
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename, .delete, .extend],
+                queue: watcherQueue
+            )
+            source.setEventHandler { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.scheduleWatcherRescan()
+                }
+            }
+            source.setCancelHandler {
+                close(fd)
+            }
+            source.resume()
+            directoryWatcherSources.append(source)
+        }
+    }
+
+    private func scheduleWatcherRescan() {
+        pendingWatcherRescanWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.refreshInstalledAppsInBackground()
+        }
+        pendingWatcherRescanWorkItem = work
+        // Brief debounce so App Store / DMG installs finish copying bundle resources before scanning
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    /// Scans installed apps off the main thread and updates pages only when apps were added, removed, or renamed.
+    func refreshInstalledAppsInBackground() {
+        // Also attach watchers for any user Applications folders created after launch
+        startDirectoryWatchers()
+
+        backgroundScanGeneration &+= 1
+        let gen = backgroundScanGeneration
+
+        Task.detached(priority: .userInitiated) {
+            let scanned = AppScanner.scanAllApps()
+            await MainActor.run { [weak self] in
+                guard let self, self.backgroundScanGeneration == gen else { return }
+                let freshByPath = Dictionary(uniqueKeysWithValues: scanned.allApps.map { ($0.bundlePath, $0) })
+                let oldKeys = Set(self.allScannedByPath.keys)
+                let newKeys = Set(freshByPath.keys)
+                let addedPaths = newKeys.subtracting(oldKeys)
+                let removedPaths = oldKeys.subtracting(newKeys)
+                let renamedPaths = newKeys.intersection(oldKeys).filter {
+                    self.allScannedByPath[$0]?.name != freshByPath[$0]?.name
+                }
+                guard !addedPaths.isEmpty || !removedPaths.isEmpty || !renamedPaths.isEmpty else {
+                    return
+                }
+                for path in addedPaths.union(removedPaths).union(renamedPaths) {
+                    IconCache.shared.remove(for: path)
+                }
+                self.applyScannedResult(scanned, preserveLayout: true)
+            }
+        }
+    }
+
     func rescanApps(preserveLayout: Bool = true) {
-        addedDateCache.removeAll()
         let scanned = AppScanner.scanAllApps()
+        applyScannedResult(scanned, preserveLayout: preserveLayout)
+    }
+
+    private func applyScannedResult(_ scanned: ScannedAppsResult, preserveLayout: Bool) {
+        addedDateCache.removeAll()
         let allScanned = scanned.allApps
         allScannedByPath = Dictionary(uniqueKeysWithValues: allScanned.map { ($0.bundlePath, $0) })
         refreshUsageMetadata()

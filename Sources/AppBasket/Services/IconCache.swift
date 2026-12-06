@@ -67,6 +67,12 @@ final class IconCache {
         return out
     }
 
+    func remove(for path: String) {
+        let key = path as NSString
+        cache.removeObject(forKey: key)
+        menuCache.removeObject(forKey: key)
+    }
+
     func clear() {
         cache.removeAllObjects()
         menuCache.removeAllObjects()
