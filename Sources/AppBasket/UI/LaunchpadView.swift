@@ -1556,8 +1556,12 @@ struct LaunchpadView: View {
                         state.autoFocusFolderTitle = false
                     }
                 }
-                if case .failure = result {
-                    state.uninstallPermissionErrorApp = app
+                if case .failure(let error) = result {
+                    if case .userCancelled = error {
+                        // User cancelled Touch ID / Admin password prompt; stay silent
+                    } else {
+                        state.uninstallPermissionErrorApp = app
+                    }
                 }
             }
         }

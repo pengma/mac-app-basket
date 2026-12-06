@@ -4,6 +4,7 @@ import AppKit
 enum UninstallError: Error {
     case systemAppProtected
     case permissionDenied
+    case userCancelled
     case failed(String)
 }
 
@@ -289,49 +290,133 @@ enum AppActionService {
     }
 
     /// Moves a user-installed app bundle and any selected related support/cache files to the Trash.
+    /// Uses a 3-stage pipeline:
+    /// 1. Direct `FileManager.trashItem` (zero-prompt fast path for user-owned apps)
+    /// 2. `NSWorkspace.shared.recycle` (Finder/FileCoordination path)
+    /// 3. Native macOS Administrator authentication (`osascript` with administrator privileges)
+    ///    for root-owned App Store / `.pkg` apps in `/Applications` or App-Management-protected bundles.
     static func uninstallItems(_ urls: [URL], app: AppItem) -> Result<Void, UninstallError> {
         guard isUninstallable(app) else {
             return .failure(.systemAppProtected)
         }
 
+        let fm = FileManager.default
+
         if !app.bundleIdentifier.isEmpty {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIdentifier)
-            for instance in running {
-                instance.terminate()
-            }
-        }
-
-        var hadPermissionError = false
-        var lastErrorMsg: String?
-
-        for url in urls {
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            } catch let error as NSError {
-                let isPermError =
-                    (error.domain == NSCocoaErrorDomain && (error.code == NSFileWriteNoPermissionError || error.code == NSFileReadNoPermissionError || error.code == 513 || error.code == 642))
-                    || (error.domain == NSPOSIXErrorDomain && (error.code == Int(EACCES) || error.code == Int(EPERM)))
-                    || (error.underlyingErrors.contains {
-                        let ns = $0 as NSError
-                        return (ns.domain == NSPOSIXErrorDomain && (ns.code == Int(EACCES) || ns.code == Int(EPERM)))
-                            || (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteNoPermissionError)
-                    })
-                if isPermError {
-                    hadPermissionError = true
-                } else {
-                    lastErrorMsg = error.localizedDescription
+            if !running.isEmpty {
+                for instance in running {
+                    instance.terminate()
+                }
+                // Give the app a brief moment to exit and release file handles
+                let deadline = Date().addingTimeInterval(0.35)
+                while Date() < deadline && running.contains(where: { !$0.isTerminated }) {
+                    Thread.sleep(forTimeInterval: 0.05)
                 }
             }
         }
 
-        if hadPermissionError {
+        // Stage 1: Direct FileManager.trashItem
+        var remainingURLs: [URL] = []
+        for url in urls {
+            guard fm.fileExists(atPath: url.path) else { continue }
+            do {
+                try fm.trashItem(at: url, resultingItemURL: nil)
+            } catch {
+                remainingURLs.append(url)
+            }
+        }
+
+        // Stage 2: NSWorkspace.recycle (handles Finder file coordination & Trash sound)
+        if !remainingURLs.isEmpty {
+            let semaphore = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.recycle(remainingURLs) { _, _ in
+                semaphore.signal()
+            }
+            _ = semaphore.wait(timeout: .now() + 8.0)
+            remainingURLs = remainingURLs.filter { fm.fileExists(atPath: $0.path) }
+        }
+
+        // Stage 3: Native macOS Admin auth (Touch ID / password) for root-owned App Store / .pkg apps
+        if !remainingURLs.isEmpty {
+            let adminResult = moveItemsToTrashWithAdminPrivileges(remainingURLs)
+            switch adminResult {
+            case .success:
+                remainingURLs = remainingURLs.filter { fm.fileExists(atPath: $0.path) }
+            case .failure(let err):
+                if case .userCancelled = err {
+                    return .failure(.userCancelled)
+                }
+            }
+        }
+
+        let appBundleStdPath = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
+        let requestedMainBundle = urls.contains { $0.standardizedFileURL.path == appBundleStdPath }
+        let mainBundleStillExists = requestedMainBundle && fm.fileExists(atPath: app.bundlePath)
+
+        if mainBundleStillExists {
             return .failure(.permissionDenied)
         }
-        if let lastErrorMsg {
-            return .failure(.failed(lastErrorMsg))
+        // If the main app bundle was removed (or wasn't requested and all targets were removed), succeed
+        if requestedMainBundle || remainingURLs.isEmpty {
+            return .success(())
         }
-        return .success(())
+        return .failure(.permissionDenied)
+    }
+
+    private static func shellSingleQuoted(_ s: String) -> String {
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Prompts macOS's native SecurityAgent (Touch ID / Admin password) and moves protected items
+    /// safely into the current user's `~/.Trash`.
+    private static func moveItemsToTrashWithAdminPrivileges(_ urls: [URL]) -> Result<Void, UninstallError> {
+        guard !urls.isEmpty else { return .success(()) }
+        let userTrashPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".Trash", isDirectory: true).path
+        let quotedTrash = shellSingleQuoted(userTrashPath)
+        let stamp = Int(Date().timeIntervalSince1970)
+
+        var commands: [String] = ["mkdir -p \(quotedTrash)"]
+        for url in urls {
+            let src = shellSingleQuoted(url.path)
+            let baseName = url.lastPathComponent
+            let dst = shellSingleQuoted((userTrashPath as NSString).appendingPathComponent(baseName))
+            let ext = url.pathExtension
+            let stem = (baseName as NSString).deletingPathExtension
+            let fallbackName = ext.isEmpty ? "\(stem) \(stamp)" : "\(stem) \(stamp).\(ext)"
+            let dstFallback = shellSingleQuoted((userTrashPath as NSString).appendingPathComponent(fallbackName))
+            commands.append("if [ -e \(src) ]; then if [ -e \(dst) ]; then mv -f \(src) \(dstFallback); else mv -f \(src) \(dst); fi; fi")
+        }
+        let shellScript = commands.joined(separator: "; ")
+        let appleScriptEscaped = shellScript
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let osaScript = "do shell script \"\(appleScriptEscaped)\" with administrator privileges"
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", osaScript]
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        proc.standardOutput = Pipe()
+
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            return .failure(.failed(error.localizedDescription))
+        }
+
+        if proc.terminationStatus == 0 {
+            return .success(())
+        }
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let errStr = String(data: errData, encoding: .utf8) ?? ""
+        if errStr.contains("-128") || errStr.localizedCaseInsensitiveContains("User canceled") || errStr.contains("用户已取消") {
+            return .failure(.userCancelled)
+        }
+        return .failure(.permissionDenied)
     }
 
     static func uninstallApp(_ app: AppItem) -> Result<Void, UninstallError> {
