@@ -612,6 +612,10 @@ final class OverlayWindowController {
     }
 
     func launch(app: AppItem) {
+        if app.bundleIdentifier == Bundle.main.bundleIdentifier || app.bundleIdentifier == "com.appbasket.app" {
+            onOpenSettings?()
+            return
+        }
         LayoutStore.shared.recordLaunch(of: app)
         let url = URL(fileURLWithPath: app.bundlePath)
         let config = NSWorkspace.OpenConfiguration()

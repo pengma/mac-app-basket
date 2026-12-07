@@ -40,7 +40,9 @@ enum AppActionService {
         if path.hasPrefix("/System/") || path.hasPrefix("/usr/") {
             return false
         }
-        if app.bundleIdentifier == "com.apple.Safari" {
+        if app.bundleIdentifier == "com.apple.Safari"
+            || app.bundleIdentifier == Bundle.main.bundleIdentifier
+            || app.bundleIdentifier == "com.appbasket.app" {
             return false
         }
         return FileManager.default.fileExists(atPath: path)
@@ -83,8 +85,32 @@ enum AppActionService {
         let compactName = rawName.replacingOccurrences(of: " ", with: "")
         let bundleLast = bundleID.split(separator: ".").last.map(String.init) ?? ""
 
+        // Generic / shared names that must NEVER match loosely by name or last bundle component
+        let blockedGenericTokens: Set<String> = [
+            "apple", "icloud", "cloudkit", "webkit", "safari", "finder", "system", "macos",
+            "darwin", "spotlight", "dock", "keychain", "preferences", "shared", "default",
+            "helper", "client", "desktop", "player", "reader", "studio", "manager", "launcher",
+            "assistant", "service", "viewer", "editor", "browser", "updater", "installer",
+            "driver", "plugin", "extension", "widget", "daemon", "agent", "utility", "utilities",
+            "tools", "toolbox", "center", "control", "monitor", "cleaner", "search",
+            "music", "video", "audio", "photo", "photos", "notes", "mail", "calendar",
+            "contacts", "messages", "books", "podcasts", "weather", "stocks", "clock",
+            "files", "drive", "cloud", "google", "microsoft", "adobe", "tencent", "bytedance",
+            "alibaba", "baidu", "amazon", "meta"
+        ]
+
+        let allowRawName = rawName.count >= 4 && !blockedGenericTokens.contains(rawName)
+        let allowCompactName = compactName.count >= 5 && !blockedGenericTokens.contains(compactName)
+        let allowBundleLast = bundleLast.count >= 6 && !blockedGenericTokens.contains(bundleLast)
+
         func matchesApp(_ entryName: String) -> Bool {
             let lower = entryName.lowercased()
+            // Never match Apple / macOS system entries when uninstalling a third-party app
+            if !bundleID.hasPrefix("com.apple.") {
+                if lower.hasPrefix("com.apple.") || lower.hasPrefix("group.com.apple.") || lower.hasPrefix("system.") {
+                    return false
+                }
+            }
             if !bundleID.isEmpty && (
                 lower == bundleID
                 || lower.hasPrefix(bundleID + ".")
@@ -93,13 +119,13 @@ enum AppActionService {
             ) {
                 return true
             }
-            if rawName.count >= 4 && (lower == rawName || lower == rawName + ".plist") {
+            if allowRawName && (lower == rawName || lower == rawName + ".plist") {
                 return true
             }
-            if compactName.count >= 5 && (lower == compactName || lower == compactName + ".plist") {
+            if allowCompactName && (lower == compactName || lower == compactName + ".plist") {
                 return true
             }
-            if bundleLast.count >= 6 && lower == bundleLast {
+            if allowBundleLast && lower == bundleLast {
                 return true
             }
             return false
@@ -295,12 +321,54 @@ enum AppActionService {
     /// 2. `NSWorkspace.shared.recycle` (Finder/FileCoordination path)
     /// 3. Native macOS Administrator authentication (`osascript` with administrator privileges)
     ///    for root-owned App Store / `.pkg` apps in `/Applications` or App-Management-protected bundles.
+    /// Hard safety allowlist ensuring uninstall can NEVER touch macOS system paths
+    /// or arbitrary directories outside the app bundle and per-user app data folders.
+    private static func isSafeToTrash(_ url: URL, for app: AppItem) -> Bool {
+        let stdPath = url.standardizedFileURL.path
+        let protectedSystemPrefixes = ["/System/", "/usr/", "/bin/", "/sbin/", "/private/etc/", "/Library/Apple/"]
+        if protectedSystemPrefixes.contains(where: { stdPath.hasPrefix($0) }) {
+            return false
+        }
+        let appBundleStdPath = URL(fileURLWithPath: app.bundlePath).standardizedFileURL.path
+        if stdPath == appBundleStdPath {
+            return true
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let allowedParents: [String] = [
+            "\(home)/Library/Application Support",
+            "\(home)/Library/Containers",
+            "\(home)/Library/Group Containers",
+            "\(home)/Library/Preferences",
+            "\(home)/Library/Saved Application State",
+            "\(home)/Library/Logs",
+            "\(home)/Library/WebKit",
+            "\(home)/Library/HTTPStorages",
+            "\(home)/Library/Application Scripts",
+            "\(home)/Library/LaunchAgents",
+            "\(home)/Library/Caches",
+            ((NSTemporaryDirectory() as NSString).deletingLastPathComponent as NSString).appendingPathComponent("C")
+        ]
+        let parent = (stdPath as NSString).deletingLastPathComponent
+        let nameLower = (stdPath as NSString).lastPathComponent.lowercased()
+        guard allowedParents.contains(parent) else { return false }
+        if !app.bundleIdentifier.lowercased().hasPrefix("com.apple.") {
+            if nameLower.hasPrefix("com.apple.") || nameLower.hasPrefix("group.com.apple.") {
+                return false
+            }
+        }
+        return true
+    }
+
     static func uninstallItems(_ urls: [URL], app: AppItem) -> Result<Void, UninstallError> {
         guard isUninstallable(app) else {
             return .failure(.systemAppProtected)
         }
 
         let fm = FileManager.default
+        let safeURLs = urls.filter { isSafeToTrash($0, for: app) }
+        guard !safeURLs.isEmpty else {
+            return .failure(.systemAppProtected)
+        }
 
         if !app.bundleIdentifier.isEmpty {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIdentifier)
@@ -318,7 +386,7 @@ enum AppActionService {
 
         // Stage 1: Direct FileManager.trashItem
         var remainingURLs: [URL] = []
-        for url in urls {
+        for url in safeURLs {
             guard fm.fileExists(atPath: url.path) else { continue }
             do {
                 try fm.trashItem(at: url, resultingItemURL: nil)

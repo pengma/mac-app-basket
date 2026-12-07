@@ -14,7 +14,6 @@ struct ScannedAppsResult {
 
 enum AppScanner {
     private static let excludedBundleIDs: Set<String> = [
-        "com.appbasket.app",
         "com.pinchpad.app",
         "com.apple.launchpad.launcher"
     ]
