@@ -95,6 +95,11 @@ final class TrackpadGestureManager {
                 stop()
             } else {
                 start()
+                if newValue == .threeFingerPinch {
+                    removeEventTap()
+                } else {
+                    installEventTapIfNeeded()
+                }
             }
         }
     }
@@ -257,7 +262,8 @@ final class TrackpadGestureManager {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.eventTap == nil else { return }
             self.lock.lock()
-            let shouldInstall = !self._isShuttingDown && self._gestureMode != .off && self.isRunning
+            let needsSystemSuppression = (self._gestureMode == .fourOrFiveFingerPinch || self._gestureMode == .fiveFingerPinch)
+            let shouldInstall = !self._isShuttingDown && needsSystemSuppression && self.isRunning
             self.lock.unlock()
             guard shouldInstall else { return }
 

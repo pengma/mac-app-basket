@@ -217,6 +217,13 @@ struct SettingsView: View {
                     .onChange(of: store.config.showDockIcon) { _, show in
                         NSApp.setActivationPolicy(show ? .regular : .accessory)
                         NSApp.activate(ignoringOtherApps: true)
+                        let shouldRun = show && (store.config.dockMenuMode == .allApps)
+                        DockRightClickManager.shared.isEnabled = shouldRun
+                        if shouldRun {
+                            DockRightClickManager.shared.start()
+                        } else {
+                            DockRightClickManager.shared.stop()
+                        }
                     }
 
                 Picker(L10n.dockMenu, selection: $store.config.dockMenuMode) {
@@ -225,7 +232,13 @@ struct SettingsView: View {
                     }
                 }
                 .onChange(of: store.config.dockMenuMode) { _, mode in
-                    DockRightClickManager.shared.isEnabled = (mode == .allApps)
+                    let shouldRun = (mode == .allApps) && store.config.showDockIcon
+                    DockRightClickManager.shared.isEnabled = shouldRun
+                    if shouldRun {
+                        DockRightClickManager.shared.start()
+                    } else {
+                        DockRightClickManager.shared.stop()
+                    }
                 }
             }
 

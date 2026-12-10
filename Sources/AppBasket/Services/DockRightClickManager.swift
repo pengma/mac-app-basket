@@ -28,7 +28,7 @@ final class DockRightClickManager {
     }
 
     func start() {
-        guard eventTap == nil else { return }
+        guard isEnabled, eventTap == nil else { return }
         let mask = CGEventMask(1 << CGEventType.rightMouseDown.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
 

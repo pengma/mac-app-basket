@@ -181,7 +181,9 @@ final class OverlayWindowController {
             Task { @MainActor in
                 guard let self, self.isVisible else { return }
                 self.yieldBehindExternalWindows()
-                self.startScreenshotMonitorTimer()
+                if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty {
+                    self.startScreenshotMonitorTimer()
+                }
             }
         }
         nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -222,7 +224,7 @@ final class OverlayWindowController {
     private func startScreenshotMonitorTimer() {
         screenshotMonitorTimer?.invalidate()
         screenshotMonitorIdleTicks = 0
-        screenshotMonitorTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 if !self.isVisible {
@@ -237,9 +239,9 @@ final class OverlayWindowController {
                     self.stopScreenshotMonitorTimer()
                     self.syncPanelAppearance()
                 } else {
-                    // App is inactive without screencaptureui running; stop polling after a short grace window
+                    // App is inactive without screencaptureui running; stop polling quickly to save energy
                     self.screenshotMonitorIdleTicks += 1
-                    if self.screenshotMonitorIdleTicks >= 40 {
+                    if self.screenshotMonitorIdleTicks >= 12 {
                         self.stopScreenshotMonitorTimer()
                     } else {
                         self.adjustLevelForScreenshotUI()
@@ -247,6 +249,8 @@ final class OverlayWindowController {
                 }
             }
         }
+        timer.tolerance = 0.15
+        screenshotMonitorTimer = timer
     }
 
     private func stopScreenshotMonitorTimer() {
@@ -488,7 +492,9 @@ final class OverlayWindowController {
             backing: .buffered,
             defer: false
         )
-        p.level = Self.overlayWindowLevel
+        let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
+        p.appearance = isFullscreen ? NSAppearance(named: .darkAqua) : nil
+        p.level = isFullscreen ? Self.overlayWindowLevel : .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -506,9 +512,12 @@ final class OverlayWindowController {
         p.onResignKey = { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.isVisible else { return }
-                if !NSApp.isActive || (NSApp.keyWindow == nil && !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty) {
+                let hasScreenshot = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui").isEmpty
+                if !NSApp.isActive || (NSApp.keyWindow == nil && hasScreenshot) {
                     self.yieldBehindExternalWindows()
-                    self.startScreenshotMonitorTimer()
+                    if hasScreenshot {
+                        self.startScreenshotMonitorTimer()
+                    }
                 }
             }
         }

@@ -60,7 +60,11 @@ final class WallpaperCache: ObservableObject {
     private var pendingRefreshWorkItem: DispatchWorkItem?
     private var storeDirWatcher: DispatchSourceFileSystemObject?
     private var storeDirFD: Int32 = -1
-    private nonisolated static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var pendingReadyCallbacks: [() -> Void] = []
+    private nonisolated static let sharedCIContext = CIContext(options: [
+        .useSoftwareRenderer: false,
+        .cacheIntermediates: false
+    ])
 
     private static var wallpaperStoreDirURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -134,18 +138,27 @@ final class WallpaperCache: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    func prewarm(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first) {
-        refresh(for: screen)
+    func prewarm(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first, onReady: (() -> Void)? = nil) {
+        refresh(for: screen, onReady: onReady)
     }
 
-    func refresh(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first) {
-        guard let screen else { return }
+    func refresh(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first, onReady: (() -> Void)? = nil) {
+        guard let screen else {
+            onReady?()
+            return
+        }
         lastScreen = screen
 
         let indexURL = Self.wallpaperIndexPlistURL
         let hasIndexPlist = FileManager.default.fileExists(atPath: indexURL.path)
         let key = buildCacheKey(for: screen, indexURL: indexURL, hasIndexPlist: hasIndexPlist)
-        if cachedKey == key { return }
+        if cachedKey == key {
+            onReady?()
+            return
+        }
+        if let onReady {
+            pendingReadyCallbacks.append(onReady)
+        }
         if inFlightKey == key { return }
         inFlightKey = key
 
@@ -175,12 +188,18 @@ final class WallpaperCache: ObservableObject {
             }
 
             DispatchQueue.main.async {
-                if Self.shared.inFlightKey == key {
-                    Self.shared.inFlightKey = nil
+                let cache = Self.shared
+                if cache.inFlightKey == key {
+                    cache.inFlightKey = nil
                 }
-                Self.shared.cachedKey = key
-                Self.shared.currentImage = baked
-                Self.shared.revision &+= 1
+                cache.cachedKey = key
+                cache.currentImage = baked
+                cache.revision &+= 1
+                let callbacks = cache.pendingReadyCallbacks
+                cache.pendingReadyCallbacks.removeAll()
+                for cb in callbacks {
+                    cb()
+                }
             }
         }
     }
@@ -678,11 +697,12 @@ struct WallpaperBackdropView: View {
                 Color.black.opacity(0.28)
             } else {
                 VisualEffectView(
-                    material: .underWindowBackground,
+                    material: .hudWindow,
                     blendingMode: .behindWindow,
-                    state: .active
+                    state: .active,
+                    appearanceName: .vibrantDark
                 )
-                Color.black.opacity(0.22)
+                Color.black.opacity(0.32)
             }
         }
         .animation(.easeInOut(duration: 0.22), value: cache.revision)

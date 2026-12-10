@@ -36,6 +36,7 @@ final class LayoutStore: ObservableObject {
     private let watcherQueue = DispatchQueue(label: "com.appbasket.appdir.watcher", qos: .utility)
     private var pendingWatcherRescanWorkItem: DispatchWorkItem?
     private var backgroundScanGeneration: Int = 0
+    private var lastBackgroundScanTime: TimeInterval = 0
     let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -608,7 +609,7 @@ final class LayoutStore: ObservableObject {
     private func scheduleWatcherRescan() {
         pendingWatcherRescanWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.refreshInstalledAppsInBackground()
+            self?.refreshInstalledAppsInBackground(force: true)
         }
         pendingWatcherRescanWorkItem = work
         // Brief debounce so App Store / DMG installs finish copying bundle resources before scanning
@@ -616,9 +617,16 @@ final class LayoutStore: ObservableObject {
     }
 
     /// Scans installed apps off the main thread and updates pages only when apps were added, removed, or renamed.
-    func refreshInstalledAppsInBackground() {
+    /// Throttled to at most once per 30s on routine opens (kqueue directory watchers pass `force: true` for instant updates).
+    func refreshInstalledAppsInBackground(force: Bool = false) {
         // Also attach watchers for any user Applications folders created after launch
         startDirectoryWatchers()
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && (now - lastBackgroundScanTime) < 30.0 {
+            return
+        }
+        lastBackgroundScanTime = now
 
         backgroundScanGeneration &+= 1
         let gen = backgroundScanGeneration

@@ -6,8 +6,10 @@ final class IconCache {
     private let menuCache = NSCache<NSString, NSImage>()
 
     private init() {
-        cache.countLimit = 220
+        cache.countLimit = 180
+        cache.totalCostLimit = 24 * 1024 * 1024 // 24 MB cap for 2x grid icons
         menuCache.countLimit = 220
+        menuCache.totalCostLimit = 2 * 1024 * 1024 // 2 MB cap for 16pt menu icons
     }
 
     func icon(for path: String, size: CGFloat = 128) -> NSImage {
@@ -21,19 +23,27 @@ final class IconCache {
         // Pre-rasterize into a single 2x Retina bitmap (256x256px) so SwiftUI & CoreAnimation never
         // re-decode multi-representation 1024x1024 .icns bundles during 120Hz paging or hover.
         let rasterized = Self.rasterize(source: raw, size: size)
-        cache.setObject(rasterized, forKey: key)
+        let px = Int(size * 2)
+        cache.setObject(rasterized, forKey: key, cost: px * px * 4)
         return rasterized
     }
 
     /// Returns a cached 16pt @2x single-bitmap NSImage tailored for NSMenu so menu scrolling & XPC stay silky-smooth.
+    /// Avoids allocating full 256x256 grid bitmaps when prewarming Dock menu icons (~64x lower RAM).
     func menuIcon(for path: String) -> NSImage {
         let key = path as NSString
         if let cached = menuCache.object(forKey: key) {
             return cached
         }
-        let source = icon(for: path)
+        let source: NSImage
+        if let existing = cache.object(forKey: key) {
+            source = existing
+        } else {
+            let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            source = NSWorkspace.shared.icon(forFile: resolvedPath)
+        }
         let out = Self.rasterize(source: source, size: 16)
-        menuCache.setObject(out, forKey: key)
+        menuCache.setObject(out, forKey: key, cost: 32 * 32 * 4)
         return out
     }
 

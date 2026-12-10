@@ -39,9 +39,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Apply Dock visibility policy
         NSApp.setActivationPolicy(store.config.showDockIcon ? .regular : .accessory)
 
-        // Refresh LaunchServices registration for our own bundle in background so macOS Apps/Spotlight indexes upgrades promptly
+        // Refresh LaunchServices registration only when the app bundle version or path changed (avoids spawning a process on every launch)
         let bundlePath = Bundle.main.bundlePath
-        if bundlePath.hasSuffix(".app") {
+        let bundleSig = "\(bundlePath)|\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")|\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "")"
+        if bundlePath.hasSuffix(".app"), UserDefaults.standard.string(forKey: "AppBasket.lastLSRegisterSig") != bundleSig {
+            UserDefaults.standard.set(bundleSig, forKey: "AppBasket.lastLSRegisterSig")
             DispatchQueue.global(qos: .utility).async {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
@@ -91,16 +93,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.syncFloatingWindowLevels(overlayVisible: visible)
         }
 
-        // Pre-warm Dock menu icons in small deferred batches so startup spring animation stays 120fps
-        let allPaths: [String] = store.pages.flatMap { page in
-            page.flatMap { entry -> [String] in
-                switch entry {
-                case .app(let app): return [app.bundlePath]
-                case .folder(let folder): return folder.apps.map { $0.bundlePath }
+        // Pre-warm Dock menu icons (16pt only) when Dock right-click menu is enabled
+        if store.config.dockMenuMode == .allApps && store.config.showDockIcon {
+            let allPaths: [String] = store.pages.flatMap { page in
+                page.flatMap { entry -> [String] in
+                    switch entry {
+                    case .app(let app): return [app.bundlePath]
+                    case .folder(let folder): return folder.apps.map { $0.bundlePath }
+                    }
                 }
             }
+            prewarmMenuIcons(paths: allPaths, startIndex: 0, initialDelay: 0.55)
         }
-        prewarmMenuIcons(paths: allPaths, startIndex: 0, initialDelay: 0.55)
 
         // Configure Trackpad pinch gesture (pinch-in opens in current mode, pinch-out exits Fullscreen or Window)
         let gestureMgr = TrackpadGestureManager.shared
@@ -133,27 +137,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         cornerMgr.corner = store.config.hotCorner
 
-        // Configure Dock Right-Click Rich Icon Menu (shows crisp Retina icons in Dock right-click menu)
+        // Configure Dock Right-Click Rich Icon Menu (only installs global right-click tap when enabled & Dock icon visible)
         let dockMenuMgr = DockRightClickManager.shared
-        dockMenuMgr.isEnabled = (store.config.dockMenuMode == .allApps)
+        let shouldRunDockTap = (store.config.dockMenuMode == .allApps && store.config.showDockIcon)
+        dockMenuMgr.isEnabled = shouldRunDockTap
         dockMenuMgr.onRightClickDockIcon = { [weak self] point in
             self?.showRichDockMenu(at: point)
         }
-        dockMenuMgr.start()
-
-        // Pre-warm wallpaper blur off the main thread so first fullscreen open is instant
-        WallpaperCache.shared.prewarm()
+        if shouldRunDockTap {
+            dockMenuMgr.start()
+        }
 
         // Check whether macOS launched us silently as a Login Item at boot
         let launchedAsLoginItem = isLaunchedAsLoginItem()
 
         PermissionManager.shared.refresh()
         if !launchedAsLoginItem {
-            // Immediately enter Fullscreen (or user's saved mode) on launch / fresh install first click
-            DispatchQueue.main.async {
+            // Wait briefly (up to 180ms) for the blurred wallpaper to finish baking before showing
+            // the very first fullscreen frame so there is zero fallback-to-wallpaper flash.
+            var didShow = false
+            let showOnce = {
+                guard !didShow else { return }
+                didShow = true
                 OverlayWindowController.shared.show()
             }
+            if store.config.displayMode == .fullscreen {
+                WallpaperCache.shared.prewarm(onReady: showOnce)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: showOnce)
+            } else {
+                WallpaperCache.shared.prewarm()
+                DispatchQueue.main.async(execute: showOnce)
+            }
         } else {
+            WallpaperCache.shared.prewarm()
             // Pre-build the hidden panel after login so the first user click/pinch responds immediately
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 OverlayWindowController.shared.prewarmIfNeeded()
@@ -179,7 +195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationDidBecomeActive(_ notification: Notification) {
         if AXIsProcessTrusted() {
-            DockRightClickManager.shared.start()
+            let cfg = LayoutStore.shared.config
+            if cfg.dockMenuMode == .allApps && cfg.showDockIcon {
+                DockRightClickManager.shared.start()
+            }
             TrackpadGestureManager.shared.ensureEventTapStarted()
         }
     }

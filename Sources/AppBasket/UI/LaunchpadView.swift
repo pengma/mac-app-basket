@@ -270,11 +270,17 @@ struct LaunchpadView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear {
-            isSearchFocused = true
-        }
         .onChange(of: state.isAppearing) { _, appearing in
-            if !appearing {
+            if appearing {
+                // Focus search field right after the panel begins fading in so AppKit's field editor
+                // never flashes a light backing frame at the top on first cold launch.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    if state.isAppearing && !hasActiveModal {
+                        isSearchFocused = true
+                    }
+                }
+            } else {
+                isSearchFocused = false
                 dragState.endDrag()
             }
         }
