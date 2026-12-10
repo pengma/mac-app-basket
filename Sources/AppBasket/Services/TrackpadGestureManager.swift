@@ -143,6 +143,7 @@ final class TrackpadGestureManager {
     private var gestureTriggeredInCurrentTouch = false
     private var needsReset = false
     private var isTrackingMatchingPinch = false
+    private var lastMatchingFrameTime: TimeInterval = 0
     private var suppressSystemGestureUntil: TimeInterval = 0
     private var lastTriggerTime: TimeInterval = 0
     private var sleepObserver: NSObjectProtocol?
@@ -419,14 +420,16 @@ final class TrackpadGestureManager {
         }
         let mode = _gestureMode
         let sens = _sensitivity
+        let now = ProcessInfo.processInfo.systemUptime
 
-        // First pass: count active touches and compute centroid without heap allocations
+        // First pass: count active touches (states 1...6 include entering/lifting fingers during fast pinches)
+        // and compute centroid without heap allocations.
         var activeCount = 0
         var cx: Float = 0
         var cy: Float = 0
         for i in 0..<count {
             let t = touchPtr[i]
-            if t.state >= 2 && t.state <= 5 {
+            if t.state >= 1 && t.state <= 6 {
                 activeCount += 1
                 cx += t.normalizedVector.position.x
                 cy += t.normalizedVector.position.y
@@ -440,6 +443,7 @@ final class TrackpadGestureManager {
                 gestureTriggeredInCurrentTouch = false
                 needsReset = false
                 isTrackingMatchingPinch = false
+                lastMatchingFrameTime = 0
             }
             lock.unlock()
             return
@@ -458,8 +462,10 @@ final class TrackpadGestureManager {
         }
 
         if !matchesFingerCount {
-            isTrackingMatchingPinch = false
-            if !gestureTriggeredInCurrentTouch {
+            // Keep maxSpread/minSpread alive across brief 1-frame finger dips (< 220ms)
+            // so a lightly-lifting pinky/thumb mid-pinch doesn't abort the gesture.
+            if !gestureTriggeredInCurrentTouch && (now - lastMatchingFrameTime > 0.22) {
+                isTrackingMatchingPinch = false
                 maxSpread = 0
                 minSpread = 999
             }
@@ -468,6 +474,7 @@ final class TrackpadGestureManager {
         }
 
         needsReset = true
+        lastMatchingFrameTime = now
         let overlayVisible = _isOverlayVisible
 
         let n = Float(activeCount)
@@ -477,7 +484,7 @@ final class TrackpadGestureManager {
         var totalDist: Float = 0
         for i in 0..<count {
             let t = touchPtr[i]
-            if t.state >= 2 && t.state <= 5 {
+            if t.state >= 1 && t.state <= 6 {
                 let dx = t.normalizedVector.position.x - cx
                 let dy = t.normalizedVector.position.y - cy
                 totalDist += sqrtf(dx * dx + dy * dy)
@@ -508,20 +515,28 @@ final class TrackpadGestureManager {
             return
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastTriggerTime < 0.55 {
+        if now - lastTriggerTime < 0.38 {
             lock.unlock()
             return
         }
 
         let clampedSens = Float(min(max(sens, 0.2), 1.0))
-        let shrinkThresholdRatio: Float = 0.62 + clampedSens * 0.20
-        let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.095 : 0.11
-        let isPinchIn = (maxSpread > minStartSpread && avgSpread < maxSpread * shrinkThresholdRatio)
+        let shrinkThresholdRatio: Float = 0.68 + clampedSens * 0.17
+        let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.085 : 0.095
+        let minShrinkDelta: Float = 0.016
+        let isPinchIn = (
+            maxSpread > minStartSpread
+            && avgSpread < maxSpread * shrinkThresholdRatio
+            && (maxSpread - avgSpread) > minShrinkDelta
+        )
 
-        let expandThresholdRatio: Float = 1.48 - clampedSens * 0.24
-        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.025 : 0.030
-        let isPinchOut = (minSpread < 0.28 && avgSpread > minSpread * expandThresholdRatio && (avgSpread - minSpread) > minExpandDelta)
+        let expandThresholdRatio: Float = 1.46 - clampedSens * 0.24
+        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.024 : 0.028
+        let isPinchOut = (
+            minSpread < 0.28
+            && avgSpread > minSpread * expandThresholdRatio
+            && (avgSpread - minSpread) > minExpandDelta
+        )
 
         var callback: (() -> Void)?
         if isPinchOut && overlayVisible {

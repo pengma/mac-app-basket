@@ -136,9 +136,6 @@ struct LaunchpadView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
                         .ignoresSafeArea()
-                        .scaleEffect(state.isAppearing ? 1.0 : 1.035)
-                        .opacity(state.isAppearing ? 1.0 : 0.0)
-                        .animation(.easeOut(duration: 0.22), value: state.isAppearing)
                         .onTapGesture { handleBackdropTap() }
                         .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
                 } else {

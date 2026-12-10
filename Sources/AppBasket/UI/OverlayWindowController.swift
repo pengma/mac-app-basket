@@ -342,6 +342,7 @@ final class OverlayWindowController {
         }
 
         syncPanelAppearance()
+        WallpaperCache.shared.refresh(for: targetScreen)
 
         state.resetTransientState()
         state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
@@ -377,16 +378,16 @@ final class OverlayWindowController {
         isVisible = true
         onVisibilityChanged?(true)
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.13
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1.0
-        }
-
-        // Trigger the snappy inward convergence spring on the next runloop frame
+        // Synchronize the WindowServer backdrop fade-in and SwiftUI inward convergence
+        // onto the exact same frame so there is zero 1-frame flash or double-opacity flicker.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isVisible, self.showGeneration == gen else { return }
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            guard let self, self.isVisible, self.showGeneration == gen, let panel = self.panel else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1.0
+            }
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                 self.state.isAppearing = true
             }
         }
@@ -403,6 +404,9 @@ final class OverlayWindowController {
     /// in both directions (Window -> Fullscreen and Fullscreen -> Window).
     func switchDisplayMode(to mode: DisplayMode) {
         guard LayoutStore.shared.config.displayMode != mode else { return }
+        if mode == .fullscreen {
+            WallpaperCache.shared.refresh(for: panel?.screen ?? NSScreen.main ?? NSScreen.screens.first)
+        }
         guard isVisible, let panel else {
             LayoutStore.shared.config.displayMode = mode
             syncPanelAppearance()
