@@ -814,33 +814,43 @@ final class LayoutStore: ObservableObject {
         return nil
     }
 
-    func moveEntry(id: String, toPage targetPage: Int, targetIndex: Int) {
+    @discardableResult
+    func moveEntry(id: String, toPage targetPage: Int, targetIndex: Int, persist: Bool = true) -> Bool {
         if config.sortOption != .custom {
             pages = displayedPages()
             config.sortOption = .custom
         }
         guard let source = findLocation(ofEntryID: id),
-              targetPage >= 0 && targetPage < pages.count else { return }
+              targetPage >= 0 && targetPage < pages.count else { return false }
 
         var destIdx = targetIndex
         if source.page == targetPage && source.index < destIdx {
             destIdx -= 1
         }
+        destIdx = max(0, min(destIdx, pages[targetPage].count - (source.page == targetPage ? 1 : 0)))
+        if source.page == targetPage && source.index == destIdx {
+            return false
+        }
+
         let entry = pages[source.page].remove(at: source.index)
         destIdx = max(0, min(destIdx, pages[targetPage].count))
         pages[targetPage].insert(entry, at: destIdx)
 
         cascadeOverflow(from: targetPage)
-        saveLayout()
+        if persist {
+            saveLayout()
+        }
+        return true
     }
 
-    func moveEntry(id: String, toPage targetPage: Int) {
+    @discardableResult
+    func moveEntry(id: String, toPage targetPage: Int, persist: Bool = true) -> Bool {
         if config.sortOption != .custom {
             pages = displayedPages()
             config.sortOption = .custom
         }
-        guard let source = findLocation(ofEntryID: id), targetPage >= 0 else { return }
-        if source.page == targetPage && targetPage < pages.count { return }
+        guard let source = findLocation(ofEntryID: id), targetPage >= 0 else { return false }
+        if source.page == targetPage && targetPage < pages.count { return false }
 
         let entry = pages[source.page].remove(at: source.index)
         if targetPage >= pages.count {
@@ -849,7 +859,10 @@ final class LayoutStore: ObservableObject {
             pages[targetPage].append(entry)
             cascadeOverflow(from: targetPage)
         }
-        saveLayout()
+        if persist {
+            saveLayout()
+        }
+        return true
     }
 
     private func cascadeOverflow(from startPage: Int) {
@@ -1013,21 +1026,26 @@ final class LayoutStore: ObservableObject {
         }
     }
 
-    func reorderAppInFolder(sourceBundlePath: String, targetBundlePath: String, folderID: UUID) {
-        guard sourceBundlePath != targetBundlePath else { return }
+    @discardableResult
+    func reorderAppInFolder(sourceBundlePath: String, targetBundlePath: String, folderID: UUID, persist: Bool = true) -> Bool {
+        guard sourceBundlePath != targetBundlePath else { return false }
         for pIdx in pages.indices {
             for eIdx in pages[pIdx].indices {
                 if case .folder(var folder) = pages[pIdx][eIdx], folder.id == folderID {
                     guard let srcIdx = folder.apps.firstIndex(where: { $0.bundlePath == sourceBundlePath }),
-                          let dstIdx = folder.apps.firstIndex(where: { $0.bundlePath == targetBundlePath }) else { return }
+                          let dstIdx = folder.apps.firstIndex(where: { $0.bundlePath == targetBundlePath }),
+                          srcIdx != dstIdx else { return false }
                     let app = folder.apps.remove(at: srcIdx)
                     folder.apps.insert(app, at: dstIdx)
                     pages[pIdx][eIdx] = .folder(folder)
-                    saveLayout()
-                    return
+                    if persist {
+                        saveLayout()
+                    }
+                    return true
                 }
             }
         }
+        return false
     }
 
     func removeAppFromFolder(app: AppItem, folderID: UUID, preferredPage: Int) {

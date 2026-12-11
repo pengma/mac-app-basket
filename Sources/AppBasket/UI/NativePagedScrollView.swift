@@ -171,21 +171,19 @@ final class NativePagedHostView<PageContent: View>: NSView {
         CATransaction.commit()
     }
 
-    /// Temporarily rasterizes the current and adjacent pages into flat Retina GPU textures
-    /// during active swipe + spring settle so 120Hz animation renders 2 flat quads instead of
-    /// 140+ live alpha-channel drop shadows every frame.
+    /// Keep live Retina layer rendering enabled (icons are already pre-rasterized in IconCache).
+    /// Avoiding shouldRasterize toggling eliminates the bitmap-to-live subpixel snap/ghosting on page arrival.
     private func setPagesRasterized(_ rasterized: Bool) {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        for (idx, host) in hostingViews.enumerated() {
-            guard let layer = host.layer else { continue }
-            let shouldRaster = rasterized && abs(idx - currentPage) <= 1
-            if layer.shouldRasterize != shouldRaster {
-                layer.shouldRasterize = shouldRaster
-                if shouldRaster {
-                    layer.rasterizationScale = scale
-                }
+        for host in hostingViews {
+            if host.layer?.shouldRasterize == true {
+                host.layer?.shouldRasterize = false
             }
         }
+    }
+
+    private func alignToBackingPixel(_ value: CGFloat) -> CGFloat {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        return (value * scale).rounded() / scale
     }
 
     private func rubberBand(_ offset: CGFloat, limit: CGFloat) -> CGFloat {
@@ -211,21 +209,25 @@ final class NativePagedHostView<PageContent: View>: NSView {
 
         // 1. Touchpad / Magic Mouse gesture begin
         if event.phase == .mayBegin || event.phase == .began {
-            // If a spring animation is in flight, cleanly interrupt it and pick up from its visual position
-            if isAnimatingSpring, let presentation = trackView.layer?.presentation() {
-                let visualTx = presentation.transform.m41
-                trackView.layer?.removeAnimation(forKey: "pageSpring")
+            // If a spring animation is in flight, cleanly interrupt it and re-anchor frame.origin.x
+            // to currentPage so dragOffset is ALWAYS relative to currentPage (zero offset drift on rapid back-and-forth).
+            if isAnimatingSpring, let trackLayer = trackView.layer {
+                let visualTx = trackLayer.presentation()?.transform.m41 ?? trackLayer.transform.m41
+                let currentVisualOriginX = trackView.frame.origin.x + visualTx
+                let anchoredOriginX = alignToBackingPixel(-CGFloat(currentPage) * pageW)
+                let relativeTx = alignToBackingPixel(currentVisualOriginX - anchoredOriginX)
+                springGeneration &+= 1
+                isAnimatingSpring = false
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                trackView.layer?.transform = CATransform3DMakeTranslation(visualTx, 0, 0)
+                trackLayer.removeAnimation(forKey: "pageSpring")
+                trackView.frame.origin.x = anchoredOriginX
+                trackLayer.transform = CATransform3DMakeTranslation(relativeTx, 0, 0)
                 CATransaction.commit()
-                dragOffset = visualTx
-                isAnimatingSpring = false
+                dragOffset = relativeTx
             } else {
                 dragOffset = 0
             }
-            // Pre-warm GPU page textures on finger contact so even the very first swipe frame has 0ms hitch
-            setPagesRasterized(true)
             smoothedVelocityX = 0
             lastEventTime = ProcessInfo.processInfo.systemUptime
             isTrackingHorizontal = false
@@ -252,9 +254,10 @@ final class NativePagedHostView<PageContent: View>: NSView {
             let dt = max(0.004, min(0.05, now - lastEventTime))
             lastEventTime = now
 
-            let scaledDx = dx * 1.15
+            // 1:1 pixel-aligned finger tracking feels anchored, crisp, and steady
+            let scaledDx = dx
             let instantVel = scaledDx / CGFloat(dt)
-            smoothedVelocityX = smoothedVelocityX * 0.55 + instantVel * 0.45
+            smoothedVelocityX = smoothedVelocityX * 0.72 + instantVel * 0.28
             dragOffset += scaledDx
 
             let maxPage = hostingViews.count - 1
@@ -265,6 +268,7 @@ final class NativePagedHostView<PageContent: View>: NSView {
                 let clampLimit = pageW * 0.96
                 visualTx = min(clampLimit, max(-clampLimit, visualTx))
             }
+            visualTx = alignToBackingPixel(visualTx)
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -276,8 +280,9 @@ final class NativePagedHostView<PageContent: View>: NSView {
         // 3. Finger lift (.ended / .cancelled): sensitive Launchpad-style flip decision + native CASpringAnimation
         if event.phase == .ended || event.phase == .cancelled {
             guard isTrackingHorizontal else {
-                if !isAnimatingSpring {
-                    setPagesRasterized(false)
+                // If we interrupted an in-flight spring on touch-down without dragging, finish settling cleanly
+                if abs(dragOffset) > 0.5 && !isAnimatingSpring {
+                    animateToPage(currentPage, releaseVelocityX: 0, notifyCallback: false)
                 }
                 super.scrollWheel(with: event)
                 return
@@ -313,7 +318,7 @@ final class NativePagedHostView<PageContent: View>: NSView {
         // 4. Discrete scroll-wheel mouse (non-trackpad, phase is empty)
         if event.phase.isEmpty && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && abs(event.scrollingDeltaX) > 1.5 {
             let now = ProcessInfo.processInfo.systemUptime
-            guard now - lastDiscreteWheelTime >= 0.30 else { return }
+            guard now - lastDiscreteWheelTime >= 0.42 else { return }
             lastDiscreteWheelTime = now
             let delta = event.scrollingDeltaX < 0 ? 1 : -1
             let target = min(max(0, currentPage + delta), hostingViews.count - 1)
@@ -341,20 +346,18 @@ final class NativePagedHostView<PageContent: View>: NSView {
             }
             return trackLayer.transform.m41
         }()
-        let currentVisualOriginX = trackView.frame.origin.x + currentVisualTx
-        let targetOriginX = -CGFloat(targetPage) * pageW
-        let startDelta = currentVisualOriginX - targetOriginX
+        let currentOriginX = trackView.frame.origin.x
+        let currentVisualOriginX = currentOriginX + currentVisualTx
+        let targetOriginX = alignToBackingPixel(-CGFloat(targetPage) * pageW)
+        let targetTx = targetOriginX - currentOriginX
+        let travelDistance = targetOriginX - currentVisualOriginX
 
         let didChangePage = (targetPage != currentPage)
         currentPage = targetPage
         dragOffset = 0
         smoothedVelocityX = 0
 
-        if didChangePage && notifyCallback {
-            onPageChanged?(targetPage)
-        }
-
-        guard abs(startDelta) > 0.5 else {
+        guard abs(travelDistance) > 0.5 else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             trackLayer.removeAnimation(forKey: "pageSpring")
@@ -362,44 +365,52 @@ final class NativePagedHostView<PageContent: View>: NSView {
             trackView.frame.origin.x = targetOriginX
             CATransaction.commit()
             isAnimatingSpring = false
-            setPagesRasterized(false)
+            if didChangePage && notifyCallback {
+                onPageChanged?(targetPage)
+            }
             return
         }
 
-        setPagesRasterized(true)
         springGeneration &+= 1
         let gen = springGeneration
         isAnimatingSpring = true
 
-        // Commit final frame origin immediately (so AppKit hit-testing is already accurate on targetPage)
-        // and animate transform.translation.x from startDelta -> 0 on the CoreAnimation Render Server!
+        // Notify SwiftUI AFTER isAnimatingSpring = true so page indicator updates never rebuild
+        // NSHostingViews mid-transition.
+        if didChangePage && notifyCallback {
+            onPageChanged?(targetPage)
+        }
+
+        let spring = CASpringAnimation(keyPath: "transform.translation.x")
+        spring.fromValue = currentVisualTx
+        spring.toValue = targetTx
+        spring.mass = 1.0
+        // Exact critical damping (zeta ~= 1.00): smooth glide that reaches ~98% cleanly by ~0.36s
+        // and uses the FULL settlingDuration (never truncated!) so there is zero final-frame snap/hitch.
+        spring.stiffness = 240.0
+        spring.damping = 31.0
+        // Normalize initial velocity to CoreAnimation's unit distance convention: (toValue - fromValue) == travelDistance
+        let signedDistance = abs(travelDistance) >= 80.0 ? travelDistance : (travelDistance >= 0 ? 80.0 : -80.0)
+        let normVel = (releaseVelocityX / signedDistance) * 0.55
+        spring.initialVelocity = min(3.8, max(-1.2, normVel))
+        spring.duration = spring.settlingDuration
+        spring.isRemovedOnCompletion = true
+
+        // Keep trackView.frame.origin.x untouched during motion and animate ONLY transform in a single
+        // atomic transaction, then commit frame.origin.x at rest so there is zero 1-frame double-image/ghosting.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         trackLayer.removeAnimation(forKey: "pageSpring")
-        trackView.frame.origin.x = targetOriginX
-        trackLayer.transform = CATransform3DIdentity
-        CATransaction.commit()
-
-        let spring = CASpringAnimation(keyPath: "transform.translation.x")
-        spring.fromValue = startDelta
-        spring.toValue = 0.0
-        spring.mass = 1.0
-        spring.stiffness = 380.0
-        spring.damping = 38.0
-        // Normalize initial velocity to CoreAnimation's unit distance convention:
-        // (toValue - fromValue) == -startDelta, so positive initialVelocity moves toward target in both directions.
-        let signedDistance = abs(startDelta) >= 80.0 ? -startDelta : (startDelta >= 0 ? -80.0 : 80.0)
-        let normVel = releaseVelocityX / signedDistance
-        spring.initialVelocity = min(12.0, max(-4.0, normVel))
-        spring.duration = min(0.36, spring.settlingDuration)
-        spring.isRemovedOnCompletion = true
-
-        CATransaction.begin()
+        trackLayer.transform = CATransform3DMakeTranslation(targetTx, 0, 0)
         CATransaction.setCompletionBlock { [weak self] in
             guard let self, self.springGeneration == gen else { return }
             self.isAnimatingSpring = false
             if !self.isTrackingHorizontal {
-                self.setPagesRasterized(false)
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.trackView.frame.origin.x = targetOriginX
+                self.trackView.layer?.transform = CATransform3DIdentity
+                CATransaction.commit()
             }
         }
         trackLayer.add(spring, forKey: "pageSpring")

@@ -15,7 +15,10 @@ private final class LaunchpadDragState: ObservableObject {
     var draggedEntryID: String? = nil
     var draggedFolderApp: (app: AppItem, folderID: UUID)? = nil
     var pendingEdgeFlipWorkItem: DispatchWorkItem? = nil
+    var hasPendingLayoutSave: Bool = false
+    private var lastLiveMoveTime: TimeInterval = 0
     @Published var isDragging: Bool = false
+    @Published var activeDraggedID: String? = nil
     @Published var activeDropTargetID: String? = nil
     @Published var activeDropIntent: DropIntent = .none
 
@@ -23,18 +26,46 @@ private final class LaunchpadDragState: ObservableObject {
         cancelEdgeFlip()
         draggedEntryID = id
         draggedFolderApp = nil
+        hasPendingLayoutSave = false
+        lastLiveMoveTime = 0
         if !isDragging { isDragging = true }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
+        // Defer dimming the grid slot by one runloop tick so macOS captures a crisp
+        // full-opacity floating drag icon before the source slot fades into a placeholder.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.draggedEntryID == id else { return }
+            if self.activeDraggedID != id {
+                self.activeDraggedID = id
+            }
+        }
     }
 
     func beginFolderAppDrag(_ app: AppItem, folderID: UUID) {
         cancelEdgeFlip()
+        let id = "app:\(app.bundlePath)"
         draggedFolderApp = (app, folderID)
-        draggedEntryID = "app:\(app.bundlePath)"
+        draggedEntryID = id
+        hasPendingLayoutSave = false
+        lastLiveMoveTime = 0
         if !isDragging { isDragging = true }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.draggedEntryID == id else { return }
+            if self.activeDraggedID != id {
+                self.activeDraggedID = id
+            }
+        }
+    }
+
+    func canPerformLiveMove(cooldown: TimeInterval = 0.14) -> Bool {
+        (ProcessInfo.processInfo.systemUptime - lastLiveMoveTime) >= cooldown
+    }
+
+    func recordLiveMove() {
+        lastLiveMoveTime = ProcessInfo.processInfo.systemUptime
+        hasPendingLayoutSave = true
     }
 
     func updateDrop(targetID: String, intent: DropIntent) {
@@ -54,10 +85,15 @@ private final class LaunchpadDragState: ObservableObject {
         pendingEdgeFlipWorkItem = nil
     }
 
-    func endDrag() {
+    func endDrag(store: LayoutStore? = nil) {
         cancelEdgeFlip()
+        if hasPendingLayoutSave {
+            hasPendingLayoutSave = false
+            (store ?? LayoutStore.shared).saveLayout()
+        }
         draggedEntryID = nil
         draggedFolderApp = nil
+        if activeDraggedID != nil { activeDraggedID = nil }
         if isDragging { isDragging = false }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
@@ -927,6 +963,7 @@ struct LaunchpadView: View {
                                 makeTile(entry: entry, page: pageIdx, index: index, tileIconSize: effectiveIconSize)
                             }
                         }
+                        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: pageEntries.map(\.id))
                         .padding(.horizontal, horizontalPadding)
                         .frame(maxWidth: gridMaxWidth)
                         .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
@@ -989,6 +1026,7 @@ struct LaunchpadView: View {
                         makeTile(entry: entry, page: nil, index: index)
                     }
                 }
+                .animation(.spring(response: 0.36, dampingFraction: 0.84), value: entries.map(\.id))
                 .padding(.horizontal, isWindowMode ? 28 : 88)
                 .padding(.vertical, 12)
                 .frame(maxWidth: isWindowMode ? .infinity : 1480)
@@ -1974,6 +2012,7 @@ private struct GridEntryTile: View {
             .contextMenu {
                 contextMenuContent
             }
+            .modifier(OptionalTileDragAppearanceModifier(entryID: entry.id, dragState: dragState))
 
             if let dragState {
                 TileDropHighlightOverlay(
@@ -2152,7 +2191,37 @@ private struct FolderPreviewIcon: View {
 
 // MARK: - Drop Delegate for Reordering & Folder Creation
 
-/// Isolated lightweight overlay so drag hover feedback runs at 120Hz without re-rendering any icons or grids.
+/// Applies iOS-like ghost placeholder dimming to the actively dragged slot and subtle
+/// inward shrink when another app hovers squarely over this tile to form a folder.
+private struct TileDragAppearanceModifier: ViewModifier {
+    let entryID: String
+    @ObservedObject var dragState: LaunchpadDragState
+
+    func body(content: Content) -> some View {
+        let isDragged = (dragState.activeDraggedID == entryID)
+        let isCombineTarget = (dragState.activeDropTargetID == entryID && dragState.activeDropIntent == .combineFolder)
+        content
+            .opacity(isDragged ? 0.14 : 1.0)
+            .scaleEffect(isDragged ? 0.88 : (isCombineTarget ? 0.90 : 1.0))
+            .animation(.spring(response: 0.24, dampingFraction: 0.84), value: isDragged)
+            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isCombineTarget)
+    }
+}
+
+private struct OptionalTileDragAppearanceModifier: ViewModifier {
+    let entryID: String
+    let dragState: LaunchpadDragState?
+
+    func body(content: Content) -> some View {
+        if let dragState {
+            content.modifier(TileDragAppearanceModifier(entryID: entryID, dragState: dragState))
+        } else {
+            content
+        }
+    }
+}
+
+/// Isolated lightweight overlay for iOS-style frosted folder-combine halo (reorder uses live displacement).
 private struct TileDropHighlightOverlay: View {
     let entryID: String
     @ObservedObject var dragState: LaunchpadDragState
@@ -2160,31 +2229,26 @@ private struct TileDropHighlightOverlay: View {
     let isWindowMode: Bool
 
     var body: some View {
-        let intent = dragState.intent(for: entryID)
-        let accent = (isWindowMode ? Color.accentColor : Color.white).opacity(0.92)
+        let isCombining = (dragState.intent(for: entryID) == .combineFolder)
+        let haloSize = iconSize + (isWindowMode ? 12 : 16)
+        let cornerRadius = haloSize * 0.24
+        let strokeColor = isWindowMode ? Color.accentColor.opacity(0.82) : Color.white.opacity(0.65)
+        let fillColor = isWindowMode ? Color.accentColor.opacity(0.14) : Color.white.opacity(0.18)
 
         ZStack {
-            if intent == .combineFolder {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(accent, lineWidth: 3.2)
-                    .frame(width: iconSize + 10, height: iconSize + 10)
+            if isCombining {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fillColor)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .stroke(strokeColor, lineWidth: 2.2)
+                    )
+                    .frame(width: haloSize, height: haloSize)
                     .offset(y: isWindowMode ? -10 : -11)
-            } else if intent == .insertBefore {
-                HStack {
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: 4, height: iconSize * 0.88)
-                    Spacer()
-                }
-            } else if intent == .insertAfter {
-                HStack {
-                    Spacer()
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: 4, height: iconSize * 0.88)
-                }
+                    .transition(.scale(scale: 0.86).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isCombining)
         .allowsHitTesting(false)
     }
 }
@@ -2257,9 +2321,9 @@ private struct GridEntryDropDelegate: DropDelegate {
     private func computeIntent(location: CGPoint, sourceID: String) -> DropIntent {
         guard sourceID != targetEntry.id else { return .none }
         let isSourceApp = sourceID.hasPrefix("app:")
-        // Wide reorder zones (36% left, 36% right) make dragging to any slot effortless,
-        // while dropping squarely in the center (28%) combines into a folder.
-        let edgeMargin = max(24, tileWidth * 0.36)
+        // Outer 34% left/right zones immediately glide icons aside for iPhone-style live reordering;
+        // hovering squarely in the center 32% shows the frosted folder-combine halo.
+        let edgeMargin = max(24, tileWidth * 0.34)
         if isSourceApp && location.x > edgeMargin && location.x < (tileWidth - edgeMargin) {
             return .combineFolder
         } else if location.x <= tileWidth * 0.5 {
@@ -2269,14 +2333,38 @@ private struct GridEntryDropDelegate: DropDelegate {
         }
     }
 
+    private func handleLiveHover(location: CGPoint, sourceID: String) {
+        let intent = computeIntent(location: location, sourceID: sourceID)
+        switch intent {
+        case .combineFolder:
+            dragState.updateDrop(targetID: targetEntry.id, intent: .combineFolder)
+        case .insertBefore, .insertAfter:
+            dragState.clearDrop(for: targetEntry.id)
+            guard dragState.canPerformLiveMove(cooldown: 0.14) else { return }
+            if store.config.sortOption != .custom {
+                store.pages = store.displayedPages()
+                store.config.sortOption = .custom
+            }
+            guard let targetLoc = store.findLocation(ofEntryID: targetEntry.id) else { return }
+            let destIdx = (intent == .insertBefore) ? targetLoc.index : (targetLoc.index + 1)
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: destIdx, persist: false) {
+                    dragState.recordLiveMove()
+                }
+            }
+        case .none:
+            dragState.clearDrop(for: targetEntry.id)
+        }
+    }
+
     func dropEntered(info: DropInfo) {
         guard let sourceID = dragState.draggedEntryID else { return }
-        dragState.updateDrop(targetID: targetEntry.id, intent: computeIntent(location: info.location, sourceID: sourceID))
+        handleLiveHover(location: info.location, sourceID: sourceID)
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         guard let sourceID = dragState.draggedEntryID else { return DropProposal(operation: .forbidden) }
-        dragState.updateDrop(targetID: targetEntry.id, intent: computeIntent(location: info.location, sourceID: sourceID))
+        handleLiveHover(location: info.location, sourceID: sourceID)
         return DropProposal(operation: .move)
     }
 
@@ -2285,8 +2373,12 @@ private struct GridEntryDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag() }
-        guard let sourceID = dragState.draggedEntryID, sourceID != targetEntry.id else { return false }
+        defer { dragState.endDrag(store: store) }
+        guard let sourceID = dragState.draggedEntryID else { return false }
+        // Dropped directly onto its own live-moved placeholder slot
+        if sourceID == targetEntry.id {
+            return true
+        }
         let intent = computeIntent(location: info.location, sourceID: sourceID)
 
         if store.config.sortOption != .custom {
@@ -2295,7 +2387,7 @@ private struct GridEntryDropDelegate: DropDelegate {
         }
         guard let targetLoc = store.findLocation(ofEntryID: targetEntry.id) else { return false }
 
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
             switch intent {
             case .combineFolder:
                 if let outcome = store.combineAppsIntoFolder(sourceAppID: sourceID, targetEntryID: targetEntry.id),
@@ -2303,9 +2395,13 @@ private struct GridEntryDropDelegate: DropDelegate {
                     onNewFolderCreated(outcome.folderID)
                 }
             case .insertBefore:
-                store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index)
+                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index, persist: false) {
+                    dragState.hasPendingLayoutSave = true
+                }
             case .insertAfter:
-                store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index + 1)
+                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index + 1, persist: false) {
+                    dragState.hasPendingLayoutSave = true
+                }
             case .none:
                 break
             }
@@ -2319,21 +2415,47 @@ private struct PageBackgroundDropDelegate: DropDelegate {
     let dragState: LaunchpadDragState
     let store: LayoutStore
 
+    private func liveMoveToEndIfNeeded() {
+        guard let sourceID = dragState.draggedEntryID,
+              dragState.canPerformLiveMove(cooldown: 0.16) else { return }
+        if store.config.sortOption != .custom {
+            store.pages = store.displayedPages()
+            store.config.sortOption = .custom
+        }
+        guard store.pages.indices.contains(pageIndex) else { return }
+        let targetCount = store.pages[pageIndex].count
+        if let src = store.findLocation(ofEntryID: sourceID), src.page == pageIndex && src.index == targetCount - 1 {
+            return
+        }
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+            if store.moveEntry(id: sourceID, toPage: pageIndex, targetIndex: targetCount, persist: false) {
+                dragState.recordLiveMove()
+            }
+        }
+    }
+
+    func dropEntered(info: DropInfo) {
+        liveMoveToEndIfNeeded()
+    }
+
     func dropUpdated(info: DropInfo) -> DropProposal? {
         guard dragState.draggedEntryID != nil else { return DropProposal(operation: .forbidden) }
+        liveMoveToEndIfNeeded()
         return DropProposal(operation: .move)
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag() }
+        defer { dragState.endDrag(store: store) }
         guard let sourceID = dragState.draggedEntryID else { return false }
         if store.config.sortOption != .custom {
             store.pages = store.displayedPages()
             store.config.sortOption = .custom
         }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
             let targetCount = store.pages.indices.contains(pageIndex) ? store.pages[pageIndex].count : 0
-            store.moveEntry(id: sourceID, toPage: pageIndex, targetIndex: targetCount)
+            if store.moveEntry(id: sourceID, toPage: pageIndex, targetIndex: targetCount, persist: false) {
+                dragState.hasPendingLayoutSave = true
+            }
         }
         return true
     }
@@ -2443,13 +2565,17 @@ private struct FolderInnerDropDelegate: DropDelegate {
     func dropEntered(info: DropInfo) {
         guard let dragged = dragState.draggedFolderApp,
               dragged.folderID == folderID,
-              dragged.app.bundlePath != targetApp.bundlePath else { return }
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-            store.reorderAppInFolder(
+              dragged.app.bundlePath != targetApp.bundlePath,
+              dragState.canPerformLiveMove(cooldown: 0.14) else { return }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            if store.reorderAppInFolder(
                 sourceBundlePath: dragged.app.bundlePath,
                 targetBundlePath: targetApp.bundlePath,
-                folderID: folderID
-            )
+                folderID: folderID,
+                persist: false
+            ) {
+                dragState.recordLiveMove()
+            }
         }
     }
 
@@ -2459,7 +2585,7 @@ private struct FolderInnerDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        dragState.endDrag()
+        dragState.endDrag(store: store)
         return true
     }
 }
@@ -2541,6 +2667,7 @@ private struct FolderAppTile: View {
         }
         .padding(isWindowMode ? 4 : 6)
         .contentShape(Rectangle())
+        .modifier(TileDragAppearanceModifier(entryID: "app:\(app.bundlePath)", dragState: dragState))
         .onHover { hovering in
             visual.isHovering = hovering
             if hovering, dragState.isDragging, NSEvent.pressedMouseButtons == 0 {
@@ -2755,6 +2882,7 @@ private struct FolderModalView: View {
                             )
                         }
                     }
+                    .animation(.spring(response: 0.34, dampingFraction: 0.84), value: folder.apps.map(\.id))
                     .padding(.horizontal, isWindowMode ? 24 : 26)
                     .padding(.vertical, isWindowMode ? 20 : 24)
                 }
