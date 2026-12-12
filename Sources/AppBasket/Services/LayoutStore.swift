@@ -37,6 +37,7 @@ final class LayoutStore: ObservableObject {
     private var pendingWatcherRescanWorkItem: DispatchWorkItem?
     private var backgroundScanGeneration: Int = 0
     private var lastBackgroundScanTime: TimeInterval = 0
+    private(set) var layoutMutationCount: Int = 0
     let appSupportDir: URL
     private let layoutFileURL: URL
     private let configFileURL: URL
@@ -837,6 +838,7 @@ final class LayoutStore: ObservableObject {
         pages[targetPage].insert(entry, at: destIdx)
 
         cascadeOverflow(from: targetPage)
+        layoutMutationCount &+= 1
         if persist {
             saveLayout()
         }
@@ -859,6 +861,7 @@ final class LayoutStore: ObservableObject {
             pages[targetPage].append(entry)
             cascadeOverflow(from: targetPage)
         }
+        layoutMutationCount &+= 1
         if persist {
             saveLayout()
         }

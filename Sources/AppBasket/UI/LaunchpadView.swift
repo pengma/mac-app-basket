@@ -122,6 +122,7 @@ struct LaunchpadView: View {
 
     // Held as plain reference (not @ObservedObject/@StateObject) so 120Hz drag hover updates NEVER re-render LaunchpadView.body
     private let dragState = LaunchpadDragState.shared
+    private let pagerDragController = NativePagedDragController()
     @StateObject private var renameState = RenameDialogState()
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isModalTextFocused: Bool
@@ -173,13 +174,11 @@ struct LaunchpadView: View {
                         .clipped()
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
-                        .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
                 } else {
                     Color.black.opacity(0.001)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .ignoresSafeArea()
                         .onTapGesture { handleBackdropTap() }
-                        .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
                 }
 
                 // Main Surface (Fullscreen vs Floating Liquid Glass Window)
@@ -356,13 +355,6 @@ struct LaunchpadView: View {
         }
     }
 
-    private func handleEmptyAreaLongPress() {
-        guard !hasActiveModal, !state.isJiggleMode else { return }
-        dragState.endDrag()
-        withAnimation(.easeInOut(duration: 0.16)) {
-            state.isJiggleMode = true
-        }
-    }
 
     private func openCreateFolderModalForSelection() {
         let apps = state.selectedAppPathsForFolder.compactMap { store.app(withBundlePath: $0) }
@@ -433,7 +425,6 @@ struct LaunchpadView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { handleBackdropTap() }
-                .onLongPressGesture(minimumDuration: 0.45) { handleEmptyAreaLongPress() }
         )
     }
 
@@ -489,7 +480,6 @@ struct LaunchpadView: View {
                 }
 
                 HStack(spacing: 6) {
-                    jiggleModeToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
                     browseStyleToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
                     displayModeToggleButton(iconColor: .secondary, buttonSize: 26, symbolSize: 15.5)
                     moreOptionsMenu(iconColor: .secondary, buttonSize: 26, symbolSize: 19)
@@ -548,9 +538,6 @@ struct LaunchpadView: View {
                         handleBackdropTap()
                     }
                 }
-                .onLongPressGesture(minimumDuration: 0.45) {
-                    handleEmptyAreaLongPress()
-                }
         )
     }
 
@@ -587,7 +574,6 @@ struct LaunchpadView: View {
             }
 
             HStack(spacing: 4) {
-                jiggleModeToggleButton(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 13.5)
                 displayModeToggleButton(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 13)
                 moreOptionsMenu(iconColor: .white.opacity(0.78), buttonSize: 22, symbolSize: 16.5)
             }
@@ -611,31 +597,6 @@ struct LaunchpadView: View {
         )
     }
 
-    private func jiggleModeToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
-        let isActive = state.isJiggleMode
-        let helpText = isActive
-            ? L10n.t("退出整理 / 卸载 App", "Exit Organize / Uninstall Apps")
-            : L10n.t("整理 / 卸载 App", "Organize / Uninstall Apps")
-
-        return Button {
-            dragState.endDrag()
-            withAnimation(.easeInOut(duration: 0.16)) {
-                state.isJiggleMode.toggle()
-                if !state.isJiggleMode {
-                    state.selectedAppPathsForFolder = []
-                }
-            }
-        } label: {
-            Image(systemName: "square.and.pencil")
-                .font(.system(size: symbolSize, weight: .medium))
-                .foregroundColor(isActive ? .accentColor : iconColor)
-                .frame(width: buttonSize, height: buttonSize)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .modifier(InstantHoverTooltip(text: helpText, isWindowMode: isWindowMode, alignment: .bottom))
-        .accessibilityLabel(helpText)
-    }
 
     private func browseStyleToggleButton(iconColor: Color, buttonSize: CGFloat, symbolSize: CGFloat) -> some View {
         let isScroll = (store.config.browseStyle == .scroll)
@@ -939,7 +900,9 @@ struct LaunchpadView: View {
                 NativePagedContainer(
                     pageCount: displayedPages.count,
                     currentPage: safePage,
+                    layoutRevision: store.layoutMutationCount,
                     isInteractionEnabled: !hasActiveModal,
+                    dragController: pagerDragController,
                     onPageChanged: { newPage in
                         if state.currentPage != newPage {
                             state.currentPage = newPage
@@ -954,9 +917,23 @@ struct LaunchpadView: View {
                             .onTapGesture {
                                 handleGridEmptySpaceTap()
                             }
-                            .onLongPressGesture(minimumDuration: 0.45) {
-                                handleEmptyAreaLongPress()
-                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                                    .onChanged { value in
+                                        guard !dragState.isDragging, displayedPages.count > 1 else { return }
+                                        pagerDragController.handleMouseDragChanged(
+                                            translationX: value.translation.width,
+                                            translationY: value.translation.height
+                                        )
+                                    }
+                                    .onEnded { value in
+                                        guard !dragState.isDragging, displayedPages.count > 1 else { return }
+                                        pagerDragController.handleMouseDragEnded(
+                                            translationX: value.translation.width,
+                                            predictedEndTranslationX: value.predictedEndTranslation.width
+                                        )
+                                    }
+                            )
 
                         LazyVGrid(columns: columns, spacing: rowSpacing) {
                             ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
@@ -1016,9 +993,6 @@ struct LaunchpadView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         handleGridEmptySpaceTap()
-                    }
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        handleEmptyAreaLongPress()
                     }
 
                 LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 24) {
@@ -1096,16 +1070,6 @@ struct LaunchpadView: View {
                 case .folder(let folder):
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                         state.openFolderID = folder.id
-                    }
-                }
-            },
-            onLongPress: {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    state.isJiggleMode = true
-                    if case .app(let app) = entry {
-                        if !state.selectedAppPathsForFolder.contains(app.bundlePath) {
-                            state.selectedAppPathsForFolder.append(app.bundlePath)
-                        }
                     }
                 }
             },
@@ -1193,9 +1157,6 @@ struct LaunchpadView: View {
                             .onTapGesture {
                                 handleGridEmptySpaceTap()
                             }
-                            .onLongPressGesture(minimumDuration: 0.45) {
-                                handleEmptyAreaLongPress()
-                            }
 
                         LazyVGrid(columns: columns, spacing: isWindowMode ? 14 : 26) {
                             ForEach(Array(matches.enumerated()), id: \.element.id) { idx, app in
@@ -1214,14 +1175,6 @@ struct LaunchpadView: View {
                                             state.toggleSelectionForFolder(bundlePath: app.bundlePath)
                                         } else {
                                             onLaunchApp(app)
-                                        }
-                                    },
-                                    onLongPress: {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            state.isJiggleMode = true
-                                            if !state.selectedAppPathsForFolder.contains(app.bundlePath) {
-                                                state.selectedAppPathsForFolder.append(app.bundlePath)
-                                            }
                                         }
                                     },
                                     onDismissOverlay: onDismiss,
@@ -1617,14 +1570,15 @@ private final class TileVisualState: ObservableObject {
 }
 
 /// Instant (0ms delay) hover tooltip pill for toolbar action buttons in both Fullscreen and Window modes.
-private struct InstantHoverTooltip: ViewModifier {
+/// Automatically dismisses on mouse-down so clicking a button or opening an AppKit menu never leaves a stale tooltip.
+private struct InstantHoverTooltipContent<Content: View>: View {
+    let content: Content
     let text: String
     let isWindowMode: Bool
-    var alignment: Alignment = .bottom
+    let alignment: Alignment
+    @ObservedObject var hover: TileVisualState
 
-    @StateObject private var hover = TileVisualState()
-
-    func body(content: Content) -> some View {
+    var body: some View {
         content
             .background(
                 Circle()
@@ -1639,6 +1593,14 @@ private struct InstantHoverTooltip: ViewModifier {
                     hover.isHovering = hovering
                 }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if hover.isHovering {
+                            hover.isHovering = false
+                        }
+                    }
+            )
             .overlay(alignment: alignment) {
                 if hover.isHovering {
                     Text(text)
@@ -1663,6 +1625,25 @@ private struct InstantHoverTooltip: ViewModifier {
                         .zIndex(200)
                 }
             }
+    }
+}
+
+private struct InstantHoverTooltip: ViewModifier {
+    let text: String
+    let isWindowMode: Bool
+    var alignment: Alignment = .bottom
+    var externalHover: TileVisualState? = nil
+
+    @StateObject private var ownedHover = TileVisualState()
+
+    func body(content: Content) -> some View {
+        InstantHoverTooltipContent(
+            content: content,
+            text: text,
+            isWindowMode: isWindowMode,
+            alignment: alignment,
+            hover: externalHover ?? ownedHover
+        )
     }
 }
 
@@ -1700,16 +1681,21 @@ private struct MoreOptionsMenuButton: View {
     let buildMenu: () -> NSMenu
 
     @StateObject private var anchorBox = MenuAnchorBox()
+    @StateObject private var hoverState = TileVisualState()
 
     var body: some View {
         Button {
+            hoverState.isHovering = false
             guard let anchorView = anchorBox.view else { return }
             let menu = buildMenu()
-            menu.popUp(
-                positioning: nil,
-                at: NSPoint(x: 0, y: anchorView.bounds.height + 6),
-                in: anchorView
-            )
+            // Yield one runloop tick so SwiftUI removes the tooltip pill before AppKit's modal NSMenu tracking loop starts
+            DispatchQueue.main.async {
+                menu.popUp(
+                    positioning: nil,
+                    at: NSPoint(x: 0, y: anchorView.bounds.height + 6),
+                    in: anchorView
+                )
+            }
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: symbolSize, weight: .regular))
@@ -1719,7 +1705,7 @@ private struct MoreOptionsMenuButton: View {
         }
         .buttonStyle(.plain)
         .background(MenuAnchorView(box: anchorBox))
-        .modifier(InstantHoverTooltip(text: tooltipText, isWindowMode: isWindowMode, alignment: .bottomTrailing))
+        .modifier(InstantHoverTooltip(text: tooltipText, isWindowMode: isWindowMode, alignment: .bottomTrailing, externalHover: hoverState))
         .accessibilityLabel(tooltipText)
     }
 }
@@ -1894,7 +1880,6 @@ private struct GridEntryTile: View {
     let jigglePhase: Double
     let dragState: LaunchpadDragState?
     let onTap: () -> Void
-    let onLongPress: () -> Void
     let onDismissOverlay: () -> Void
     let onRequestRename: (AppItem) -> Void
     let onRequestRenameFolder: (FolderItem) -> Void
@@ -2005,9 +1990,6 @@ private struct GridEntryTile: View {
             }
             .onTapGesture {
                 onTap()
-            }
-            .onLongPressGesture(minimumDuration: 0.45) {
-                onLongPress()
             }
             .contextMenu {
                 contextMenuContent
@@ -2270,7 +2252,7 @@ private struct PageEdgeDropOverlay: View {
             HStack(spacing: 0) {
                 if safePage > 0 {
                     (isWindowMode ? Color.accentColor.opacity(0.08) : Color.white.opacity(0.07))
-                        .frame(width: isWindowMode ? 44 : 58)
+                        .frame(width: isWindowMode ? 48 : 64)
                         .overlay(
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 18, weight: .semibold))
@@ -2289,7 +2271,7 @@ private struct PageEdgeDropOverlay: View {
                 Spacer()
                 if safePage < pageCount - 1 || currentPageItemCount > 1 {
                     (isWindowMode ? Color.accentColor.opacity(0.08) : Color.white.opacity(0.07))
-                        .frame(width: isWindowMode ? 44 : 58)
+                        .frame(width: isWindowMode ? 48 : 64)
                         .overlay(
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 18, weight: .semibold))
@@ -2415,32 +2397,10 @@ private struct PageBackgroundDropDelegate: DropDelegate {
     let dragState: LaunchpadDragState
     let store: LayoutStore
 
-    private func liveMoveToEndIfNeeded() {
-        guard let sourceID = dragState.draggedEntryID,
-              dragState.canPerformLiveMove(cooldown: 0.16) else { return }
-        if store.config.sortOption != .custom {
-            store.pages = store.displayedPages()
-            store.config.sortOption = .custom
-        }
-        guard store.pages.indices.contains(pageIndex) else { return }
-        let targetCount = store.pages[pageIndex].count
-        if let src = store.findLocation(ofEntryID: sourceID), src.page == pageIndex && src.index == targetCount - 1 {
-            return
-        }
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-            if store.moveEntry(id: sourceID, toPage: pageIndex, targetIndex: targetCount, persist: false) {
-                dragState.recordLiveMove()
-            }
-        }
-    }
-
-    func dropEntered(info: DropInfo) {
-        liveMoveToEndIfNeeded()
-    }
-
+    // Never live-move to the end of the page during hover: the 16pt spacing between adjacent
+    // grid tiles falls through to this background delegate and would otherwise shift every row below.
     func dropUpdated(info: DropInfo) -> DropProposal? {
         guard dragState.draggedEntryID != nil else { return DropProposal(operation: .forbidden) }
-        liveMoveToEndIfNeeded()
         return DropProposal(operation: .move)
     }
 
@@ -2450,6 +2410,11 @@ private struct PageBackgroundDropDelegate: DropDelegate {
         if store.config.sortOption != .custom {
             store.pages = store.displayedPages()
             store.config.sortOption = .custom
+        }
+        // If the item is already on this page (e.g. released in a gap after live-reordering),
+        // keep its current live-reordered slot instead of jumping to the end of the page.
+        if let src = store.findLocation(ofEntryID: sourceID), src.page == pageIndex {
+            return true
         }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
             let targetCount = store.pages.indices.contains(pageIndex) ? store.pages[pageIndex].count : 0
@@ -2470,19 +2435,26 @@ private struct PageEdgeDropDelegate: DropDelegate {
     func dropEntered(info: DropInfo) {
         guard dragState.draggedEntryID != nil else { return }
         dragState.cancelEdgeFlip()
-        let pageToSwitch = targetPage
+        let pageToSwitch = max(0, targetPage)
         let work = DispatchWorkItem { [state, dragState, store] in
-            guard dragState.draggedEntryID != nil else { return }
-            let maxPage = max(0, store.displayedPages().count - 1)
-            let clamped = min(max(0, pageToSwitch), maxPage)
-            if state.currentPage != clamped {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    state.currentPage = clamped
+            guard let sourceID = dragState.draggedEntryID else { return }
+            if store.config.sortOption != .custom {
+                store.pages = store.displayedPages()
+                store.config.sortOption = .custom
+            }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                if store.moveEntry(id: sourceID, toPage: pageToSwitch, persist: false) {
+                    dragState.recordLiveMove()
+                }
+                let resolvedPage = store.findLocation(ofEntryID: sourceID)?.page
+                    ?? min(pageToSwitch, max(0, store.pages.count - 1))
+                if state.currentPage != resolvedPage {
+                    state.currentPage = resolvedPage
                 }
             }
         }
         dragState.pendingEdgeFlipWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
     }
 
     func dropExited(info: DropInfo) {
@@ -2495,15 +2467,24 @@ private struct PageEdgeDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag() }
+        defer { dragState.endDrag(store: store) }
         guard let sourceID = dragState.draggedEntryID else { return false }
         if store.config.sortOption != .custom {
             store.pages = store.displayedPages()
             store.config.sortOption = .custom
         }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            store.moveEntry(id: sourceID, toPage: targetPage)
-            state.currentPage = min(targetPage, max(0, store.pages.count - 1))
+        let pageToSwitch = max(0, targetPage)
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            if let src = store.findLocation(ofEntryID: sourceID), src.page == pageToSwitch {
+                state.currentPage = min(pageToSwitch, max(0, store.pages.count - 1))
+            } else {
+                if store.moveEntry(id: sourceID, toPage: pageToSwitch, persist: false) {
+                    dragState.hasPendingLayoutSave = true
+                }
+                let resolvedPage = store.findLocation(ofEntryID: sourceID)?.page
+                    ?? min(pageToSwitch, max(0, store.pages.count - 1))
+                state.currentPage = resolvedPage
+            }
         }
         return true
     }
@@ -2618,7 +2599,6 @@ private struct FolderAppTile: View {
     let onClose: () -> Void
     let onDismissOverlay: () -> Void
     let onLaunchApp: (AppItem) -> Void
-    let onLongPress: () -> Void
     let onRequestRename: (AppItem) -> Void
     let onRequestUninstall: (AppItem) -> Void
 
@@ -2679,9 +2659,6 @@ private struct FolderAppTile: View {
             if !isJiggleMode {
                 onLaunchApp(app)
             }
-        }
-        .onLongPressGesture(minimumDuration: 0.45) {
-            onLongPress()
         }
         .onDrag {
             dragState.beginFolderAppDrag(app, folderID: folder.id)
@@ -2827,6 +2804,13 @@ private struct FolderModalView: View {
                     Text(folder.name)
                         .font(.system(size: isWindowMode ? 20 : 24, weight: .semibold))
                         .foregroundColor(.white)
+                        .onTapGesture {
+                            editState.folderName = folder.name
+                            editState.isEditingTitle = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                                isTitleFocused = true
+                            }
+                        }
                 }
             }
             .frame(maxWidth: cardMaxWidth)
@@ -2849,13 +2833,6 @@ private struct FolderModalView: View {
                                 isTitleFocused = false
                             }
                         }
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            guard !state.isJiggleMode else { return }
-                            dragState.endDrag()
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                state.isJiggleMode = true
-                            }
-                        }
 
                     let columns = [GridItem(.adaptive(minimum: isWindowMode ? 94 : 100, maximum: isWindowMode ? 114 : 124), spacing: isWindowMode ? 12 : 14)]
                     LazyVGrid(columns: columns, alignment: .leading, spacing: isWindowMode ? 18 : 24) {
@@ -2872,11 +2849,6 @@ private struct FolderModalView: View {
                                 onClose: onClose,
                                 onDismissOverlay: onDismissOverlay,
                                 onLaunchApp: onLaunchApp,
-                                onLongPress: {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        state.isJiggleMode = true
-                                    }
-                                },
                                 onRequestRename: onRequestRename,
                                 onRequestUninstall: onRequestUninstall
                             )

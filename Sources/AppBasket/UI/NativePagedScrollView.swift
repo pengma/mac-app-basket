@@ -12,19 +12,37 @@ import SwiftUI
 /// 3. **Launchpad-grade sensitivity**: flips pages cleanly on a light swipe (≥12% width) or quick flick
 ///    (≥16pt & ≥160pt/s), instead of requiring >50% page projection like `NSScrollView`.
 /// 4. **Never locks up**: directly tracks standard `scrollWheel(with:)` phases without `trackSwipeEvent`.
+@MainActor
+final class NativePagedDragController {
+    var onMouseDragChanged: ((CGFloat, CGFloat) -> Void)?
+    var onMouseDragEnded: ((CGFloat, CGFloat) -> Void)?
+
+    func handleMouseDragChanged(translationX: CGFloat, translationY: CGFloat) {
+        onMouseDragChanged?(translationX, translationY)
+    }
+
+    func handleMouseDragEnded(translationX: CGFloat, predictedEndTranslationX: CGFloat) {
+        onMouseDragEnded?(translationX, predictedEndTranslationX)
+    }
+}
+
 struct NativePagedContainer<PageContent: View>: NSViewRepresentable {
     let pageCount: Int
     let currentPage: Int
+    let layoutRevision: Int
     let isInteractionEnabled: Bool
+    let dragController: NativePagedDragController
     let onPageChanged: (Int) -> Void
     @ViewBuilder let pageBuilder: (Int) -> PageContent
 
     func makeNSView(context: Context) -> NativePagedHostView<PageContent> {
         let view = NativePagedHostView<PageContent>()
         view.onPageChanged = onPageChanged
+        view.bind(to: dragController)
         view.update(
             pageCount: pageCount,
             currentPage: currentPage,
+            layoutRevision: layoutRevision,
             isInteractionEnabled: isInteractionEnabled,
             pageBuilder: pageBuilder
         )
@@ -33,9 +51,11 @@ struct NativePagedContainer<PageContent: View>: NSViewRepresentable {
 
     func updateNSView(_ nsView: NativePagedHostView<PageContent>, context: Context) {
         nsView.onPageChanged = onPageChanged
+        nsView.bind(to: dragController)
         nsView.update(
             pageCount: pageCount,
             currentPage: currentPage,
+            layoutRevision: layoutRevision,
             isInteractionEnabled: isInteractionEnabled,
             pageBuilder: pageBuilder
         )
@@ -48,17 +68,30 @@ final class NativePagedHostView<PageContent: View>: NSView {
     private let trackView = NSView()
     private var hostingViews: [NSHostingView<PageContent>] = []
     private var currentPage: Int = 0
+    private var lastLayoutRevision: Int = -1
     private var isInteractionEnabled: Bool = true
     private var lastLayoutSize: NSSize = .zero
 
     // Gesture tracking state
     private var isTrackingHorizontal: Bool = false
+    private var isMouseDragging: Bool = false
+    private var mouseDragBaseOffset: CGFloat = 0
+    private var lastMouseTranslationX: CGFloat = 0
     private var isAnimatingSpring: Bool = false
     private var dragOffset: CGFloat = 0
     private var smoothedVelocityX: CGFloat = 0
     private var lastEventTime: TimeInterval = 0
     private var lastDiscreteWheelTime: TimeInterval = 0
     private var springGeneration: Int = 0
+
+    func bind(to controller: NativePagedDragController) {
+        controller.onMouseDragChanged = { [weak self] tx, ty in
+            self?.handleMouseDragChanged(translationX: tx, translationY: ty)
+        }
+        controller.onMouseDragEnded = { [weak self] tx, predictedTx in
+            self?.handleMouseDragEnded(translationX: tx, predictedEndTranslationX: predictedTx)
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -78,6 +111,7 @@ final class NativePagedHostView<PageContent: View>: NSView {
     func update(
         pageCount: Int,
         currentPage targetPage: Int,
+        layoutRevision: Int,
         isInteractionEnabled: Bool,
         pageBuilder: (Int) -> PageContent
     ) {
@@ -85,10 +119,12 @@ final class NativePagedHostView<PageContent: View>: NSView {
         let safeCount = max(0, pageCount)
         let clampedTarget = safeCount > 0 ? min(max(0, targetPage), safeCount - 1) : 0
         let countChanged = (hostingViews.count != safeCount)
+        let layoutChanged = (layoutRevision != lastLayoutRevision)
+        lastLayoutRevision = layoutRevision
 
-        // Avoid invalidating rasterized NSHostingViews mid-swipe / mid-spring when only our own
-        // page indicator callback triggered a SwiftUI body pass.
-        if !countChanged && (isTrackingHorizontal || isAnimatingSpring) && clampedTarget == self.currentPage {
+        // Avoid invalidating NSHostingViews mid-swipe / mid-spring when only our own
+        // page indicator callback triggered a SwiftUI body pass (still allow live app-drag updates).
+        if !countChanged && !layoutChanged && (isTrackingHorizontal || isAnimatingSpring) && clampedTarget == self.currentPage {
             return
         }
 
@@ -329,6 +365,94 @@ final class NativePagedHostView<PageContent: View>: NSView {
         }
 
         super.scrollWheel(with: event)
+    }
+
+    // MARK: - Empty-Space Mouse Drag-to-Swipe
+
+    func handleMouseDragChanged(translationX: CGFloat, translationY: CGFloat) {
+        guard isInteractionEnabled, hostingViews.count > 1 else { return }
+        let pageW = bounds.width
+        guard pageW > 1 else { return }
+
+        if !isMouseDragging {
+            // Require predominantly horizontal motion so vertical drags don't hijack
+            guard abs(translationX) >= abs(translationY) * 0.75 && abs(translationX) >= 4 else { return }
+            if isAnimatingSpring, let trackLayer = trackView.layer {
+                let visualTx = trackLayer.presentation()?.transform.m41 ?? trackLayer.transform.m41
+                let currentVisualOriginX = trackView.frame.origin.x + visualTx
+                let anchoredOriginX = alignToBackingPixel(-CGFloat(currentPage) * pageW)
+                let relativeTx = alignToBackingPixel(currentVisualOriginX - anchoredOriginX)
+                springGeneration &+= 1
+                isAnimatingSpring = false
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                trackLayer.removeAnimation(forKey: "pageSpring")
+                trackView.frame.origin.x = anchoredOriginX
+                trackLayer.transform = CATransform3DMakeTranslation(relativeTx, 0, 0)
+                CATransaction.commit()
+                mouseDragBaseOffset = relativeTx
+            } else {
+                mouseDragBaseOffset = 0
+            }
+            isMouseDragging = true
+            isTrackingHorizontal = true
+            lastMouseTranslationX = translationX
+            smoothedVelocityX = 0
+            lastEventTime = ProcessInfo.processInfo.systemUptime
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = max(0.004, min(0.05, now - lastEventTime))
+        lastEventTime = now
+        let dx = translationX - lastMouseTranslationX
+        lastMouseTranslationX = translationX
+
+        let instantVel = dx / CGFloat(dt)
+        smoothedVelocityX = smoothedVelocityX * 0.72 + instantVel * 0.28
+        dragOffset = mouseDragBaseOffset + translationX
+
+        let maxPage = hostingViews.count - 1
+        var visualTx = dragOffset
+        if (currentPage == 0 && visualTx > 0) || (currentPage >= maxPage && visualTx < 0) {
+            visualTx = rubberBand(visualTx, limit: pageW * 0.22)
+        } else {
+            let clampLimit = pageW * 0.96
+            visualTx = min(clampLimit, max(-clampLimit, visualTx))
+        }
+        visualTx = alignToBackingPixel(visualTx)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackView.layer?.transform = CATransform3DMakeTranslation(visualTx, 0, 0)
+        CATransaction.commit()
+    }
+
+    func handleMouseDragEnded(translationX: CGFloat, predictedEndTranslationX: CGFloat) {
+        guard isMouseDragging else { return }
+        isMouseDragging = false
+        isTrackingHorizontal = false
+
+        let pageW = bounds.width
+        guard pageW > 1 else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let pausedBeforeLift = (now - lastEventTime) > 0.11
+        let releaseVel: CGFloat = pausedBeforeLift ? 0 : smoothedVelocityX
+        let projectedOffset = dragOffset + releaseVel * 0.16
+
+        let distanceThreshold = min(140, pageW * 0.12)
+        let isQuickNextFlick = (dragOffset <= -16 && releaseVel <= -160)
+        let isQuickPrevFlick = (dragOffset >= 16 && releaseVel >= 160)
+
+        let maxPage = hostingViews.count - 1
+        var targetPage = currentPage
+        if (projectedOffset <= -distanceThreshold || isQuickNextFlick) && currentPage < maxPage {
+            targetPage = currentPage + 1
+        } else if (projectedOffset >= distanceThreshold || isQuickPrevFlick) && currentPage > 0 {
+            targetPage = currentPage - 1
+        }
+
+        animateToPage(targetPage, releaseVelocityX: releaseVel, notifyCallback: true)
     }
 
     private func animateToPage(_ targetPage: Int, releaseVelocityX: CGFloat, notifyCallback: Bool) {
