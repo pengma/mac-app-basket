@@ -585,6 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         if overlayVisible && AXIsProcessTrusted() {
             DockRightClickManager.shared.start()
+            TrackpadGestureManager.shared.ensureEventTapStarted()
         }
     }
 

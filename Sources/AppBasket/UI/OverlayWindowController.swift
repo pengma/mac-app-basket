@@ -63,6 +63,15 @@ private final class LaunchpadPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        let editor = super.fieldEditor(createFlag, for: object)
+        if let textView = editor as? NSTextView {
+            textView.drawsBackground = false
+            textView.backgroundColor = .clear
+        }
+        return editor
+    }
+
     override func resignKey() {
         super.resignKey()
         onResignKey?()
@@ -500,6 +509,8 @@ final class OverlayWindowController {
         p.backgroundColor = .clear
         p.hasShadow = false
         p.acceptsMouseMovedEvents = true
+        // Pre-warm the shared transparent field editor off-screen so first-open search focus never flashes white
+        _ = p.fieldEditor(true, for: nil)
 
         p.onOpenSettingsShortcut = { [weak self] in
             self?.onOpenSettings?()

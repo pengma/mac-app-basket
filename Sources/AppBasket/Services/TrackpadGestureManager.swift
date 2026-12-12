@@ -260,16 +260,26 @@ final class TrackpadGestureManager {
 
     private func installEventTapIfNeeded() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.eventTap == nil else { return }
+            guard let self else { return }
+            if let existing = self.eventTap {
+                if CFMachPortIsValid(existing) {
+                    CGEvent.tapEnable(tap: existing, enable: true)
+                    return
+                } else {
+                    self.removeEventTap()
+                }
+            }
             self.lock.lock()
             let needsSystemSuppression = (self._gestureMode == .fourOrFiveFingerPinch || self._gestureMode == .fiveFingerPinch)
             let shouldInstall = !self._isShuttingDown && needsSystemSuppression && self.isRunning
             self.lock.unlock()
             guard shouldInstall else { return }
 
-            // Intercept macOS WindowServer gesture events (29 = NSEvent.EventType.gesture, 30 = magnify)
-            // strictly while tracking a matching 4/5-finger pinch so macOS's native Apps/Launchpad never opens.
-            let mask: CGEventMask = (1 << 29) | (1 << 30)
+            // Intercept macOS HID/WindowServer gesture events:
+            // 18 = rotate, 19 = beginGesture, 20 = endGesture, 29 = gesture (Dock/Launchpad/Mission Control),
+            // 30 = magnify, 31 = swipe (Mission Control/Spaces), 32 = smartMagnify.
+            // Strictly dropped ONLY while tracking/finishing a matching 4/5-finger pinch/spread for App Basket.
+            let mask: CGEventMask = (1 << 18) | (1 << 19) | (1 << 20) | (1 << 29) | (1 << 30) | (1 << 31) | (1 << 32)
             let callback: CGEventTapCallBack = { _, type, event, _ in
                 let mgr = TrackpadGestureManager.shared
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -284,14 +294,24 @@ final class TrackpadGestureManager {
                 return Unmanaged.passUnretained(event)
             }
 
-            guard let tap = CGEvent.tapCreate(
+            // Prefer .cghidEventTap so events are intercepted BEFORE WindowServer/Dock
+            // routes 4-finger pinch/spread to macOS Apps Launcher, Mission Control, or Show Desktop.
+            let tap = CGEvent.tapCreate(
+                tap: .cghidEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: callback,
+                userInfo: nil
+            ) ?? CGEvent.tapCreate(
                 tap: .cgSessionEventTap,
                 place: .headInsertEventTap,
                 options: .defaultTap,
                 eventsOfInterest: mask,
                 callback: callback,
                 userInfo: nil
-            ) else {
+            )
+            guard let tap else {
                 return
             }
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
@@ -408,6 +428,10 @@ final class TrackpadGestureManager {
         // Lock only if a prior multi-finger gesture actually dirtied state
         lock.lock()
         if needsReset || isTrackingMatchingPinch {
+            if gestureTriggeredInCurrentTouch {
+                let now = ProcessInfo.processInfo.systemUptime
+                suppressSystemGestureUntil = max(suppressSystemGestureUntil, now + 0.45)
+            }
             maxSpread = 0
             minSpread = 999
             gestureTriggeredInCurrentTouch = false
@@ -444,6 +468,9 @@ final class TrackpadGestureManager {
 
         if activeCount < 2 {
             if needsReset || isTrackingMatchingPinch {
+                if gestureTriggeredInCurrentTouch {
+                    suppressSystemGestureUntil = max(suppressSystemGestureUntil, now + 0.45)
+                }
                 maxSpread = 0
                 minSpread = 999
                 gestureTriggeredInCurrentTouch = false
@@ -505,10 +532,11 @@ final class TrackpadGestureManager {
             minSpread = avgSpread
         }
 
-        // Suppress macOS's native 4/5-finger Launchpad / Show Desktop gestures when App Basket handles them.
-        // When overlay is hidden, allow macOS's Show Desktop spread to pass through untouched.
+        // Suppress macOS's native 4/5-finger Apps Launcher / Show Desktop / Mission Control gestures
+        // when App Basket handles them. Once triggered in the current touch, keep suppressing until fingers lift
+        // even after overlayVisible flips to false so trailing spread/lift never triggers Mission Control.
         if activeCount >= 4 {
-            if overlayVisible {
+            if overlayVisible || gestureTriggeredInCurrentTouch {
                 isTrackingMatchingPinch = true
             } else {
                 let clearlyExpanding = (minSpread < 0.28 && avgSpread > minSpread * 1.18 && (avgSpread - minSpread) > 0.022)
@@ -517,6 +545,7 @@ final class TrackpadGestureManager {
         }
 
         if gestureTriggeredInCurrentTouch {
+            suppressSystemGestureUntil = max(suppressSystemGestureUntil, now + 0.55)
             lock.unlock()
             return
         }
@@ -547,13 +576,15 @@ final class TrackpadGestureManager {
         var callback: (() -> Void)?
         if isPinchOut && overlayVisible {
             gestureTriggeredInCurrentTouch = true
+            isTrackingMatchingPinch = true
             lastTriggerTime = now
-            suppressSystemGestureUntil = now + 0.70
+            suppressSystemGestureUntil = now + 1.15
             callback = onPinchOut
         } else if isPinchIn {
             gestureTriggeredInCurrentTouch = true
+            isTrackingMatchingPinch = true
             lastTriggerTime = now
-            suppressSystemGestureUntil = now + 0.70
+            suppressSystemGestureUntil = now + 1.15
             callback = onPinchIn
         }
         lock.unlock()

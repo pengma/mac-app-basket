@@ -15,6 +15,7 @@ private final class LaunchpadDragState: ObservableObject {
     var draggedEntryID: String? = nil
     var draggedFolderApp: (app: AppItem, folderID: UUID)? = nil
     var pendingEdgeFlipWorkItem: DispatchWorkItem? = nil
+    private var pendingRevealWorkItem: DispatchWorkItem? = nil
     var hasPendingLayoutSave: Bool = false
     private var lastLiveMoveTime: TimeInterval = 0
     @Published var isDragging: Bool = false
@@ -24,6 +25,8 @@ private final class LaunchpadDragState: ObservableObject {
 
     func beginDrag(_ id: String) {
         cancelEdgeFlip()
+        pendingRevealWorkItem?.cancel()
+        pendingRevealWorkItem = nil
         draggedEntryID = id
         draggedFolderApp = nil
         hasPendingLayoutSave = false
@@ -31,8 +34,8 @@ private final class LaunchpadDragState: ObservableObject {
         if !isDragging { isDragging = true }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
-        // Defer dimming the grid slot by one runloop tick so macOS captures a crisp
-        // full-opacity floating drag icon before the source slot fades into a placeholder.
+        // Defer hiding the grid slot by one runloop tick so macOS captures a crisp
+        // full-opacity floating drag icon before the source slot becomes invisible.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.draggedEntryID == id else { return }
             if self.activeDraggedID != id {
@@ -43,6 +46,8 @@ private final class LaunchpadDragState: ObservableObject {
 
     func beginFolderAppDrag(_ app: AppItem, folderID: UUID) {
         cancelEdgeFlip()
+        pendingRevealWorkItem?.cancel()
+        pendingRevealWorkItem = nil
         let id = "app:\(app.bundlePath)"
         draggedFolderApp = (app, folderID)
         draggedEntryID = id
@@ -85,18 +90,43 @@ private final class LaunchpadDragState: ObservableObject {
         pendingEdgeFlipWorkItem = nil
     }
 
-    func endDrag(store: LayoutStore? = nil) {
+    func endDrag(store: LayoutStore? = nil, afterDrop: Bool = false) {
         cancelEdgeFlip()
+        pendingRevealWorkItem?.cancel()
+        pendingRevealWorkItem = nil
         if hasPendingLayoutSave {
             hasPendingLayoutSave = false
             (store ?? LayoutStore.shared).saveLayout()
         }
+        let revealedID = activeDraggedID
         draggedEntryID = nil
         draggedFolderApp = nil
-        if activeDraggedID != nil { activeDraggedID = nil }
         if isDragging { isDragging = false }
         if activeDropTargetID != nil { activeDropTargetID = nil }
         if activeDropIntent != .none { activeDropIntent = .none }
+
+        if afterDrop, let revealedID {
+            // Keep the underlying grid slot hidden while AppKit's NSDraggingSession
+            // finishes dissolving the floating drag preview (~0.14s), then reveal cleanly
+            // in a single non-animated frame so there is zero double-image on mouse-up.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.activeDraggedID == revealedID else { return }
+                var noAnim = Transaction()
+                noAnim.disablesAnimations = true
+                withTransaction(noAnim) {
+                    self.activeDraggedID = nil
+                }
+                self.pendingRevealWorkItem = nil
+            }
+            pendingRevealWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        } else if activeDraggedID != nil {
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                activeDraggedID = nil
+            }
+        }
     }
 
     func intent(for entryID: String) -> DropIntent {
@@ -443,6 +473,7 @@ struct LaunchpadView: View {
 
                 TextField(L10n.searchPlaceholder, text: $state.searchText)
                     .textFieldStyle(.plain)
+                    .focusEffectDisabled(true)
                     .font(.system(size: 17))
                     .foregroundColor(.primary)
                     .focused($isSearchFocused)
@@ -552,6 +583,7 @@ struct LaunchpadView: View {
 
             TextField(L10n.searchPlaceholder, text: $state.searchText)
                 .textFieldStyle(.plain)
+                .focusEffectDisabled(true)
                 .font(.system(size: 15))
                 .foregroundColor(.white)
                 .focused($isSearchFocused)
@@ -582,18 +614,24 @@ struct LaunchpadView: View {
         .padding(.vertical, 9)
         .frame(width: 400)
         .background(
-            LiquidGlassSurface(
-                cornerRadius: 20,
-                style: .regular,
-                tintColor: NSColor.black.withAlphaComponent(0.22),
-                isInteractive: true,
-                appearanceName: .vibrantDark
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(Color.white.opacity(0.20), lineWidth: 0.8)
-            )
-            .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
+            // GPU-composited dark frosted capsule avoids NSGlassEffectView's 1-frame cold-launch white backing flash
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.36), Color.black.opacity(0.26)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                )
+                .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
         )
     }
 
@@ -2173,8 +2211,8 @@ private struct FolderPreviewIcon: View {
 
 // MARK: - Drop Delegate for Reordering & Folder Creation
 
-/// Applies iOS-like ghost placeholder dimming to the actively dragged slot and subtle
-/// inward shrink when another app hovers squarely over this tile to form a folder.
+/// Completely hides the underlying grid slot while dragging (zero ghost/double-image)
+/// and applies subtle inward shrink when another app hovers squarely to form a folder.
 private struct TileDragAppearanceModifier: ViewModifier {
     let entryID: String
     @ObservedObject var dragState: LaunchpadDragState
@@ -2183,9 +2221,9 @@ private struct TileDragAppearanceModifier: ViewModifier {
         let isDragged = (dragState.activeDraggedID == entryID)
         let isCombineTarget = (dragState.activeDropTargetID == entryID && dragState.activeDropIntent == .combineFolder)
         content
-            .opacity(isDragged ? 0.14 : 1.0)
-            .scaleEffect(isDragged ? 0.88 : (isCombineTarget ? 0.90 : 1.0))
-            .animation(.spring(response: 0.24, dampingFraction: 0.84), value: isDragged)
+            .opacity(isDragged ? 0.0 : 1.0)
+            .scaleEffect(isCombineTarget ? 0.90 : 1.0)
+            .animation(nil, value: isDragged)
             .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isCombineTarget)
     }
 }
@@ -2251,13 +2289,9 @@ private struct PageEdgeDropOverlay: View {
         if dragState.isDragging {
             HStack(spacing: 0) {
                 if safePage > 0 {
-                    (isWindowMode ? Color.accentColor.opacity(0.08) : Color.white.opacity(0.07))
+                    Color.black.opacity(0.001)
                         .frame(width: isWindowMode ? 48 : 64)
-                        .overlay(
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundColor(isWindowMode ? .accentColor.opacity(0.85) : .white.opacity(0.80))
-                        )
+                        .contentShape(Rectangle())
                         .onDrop(
                             of: [.text],
                             delegate: PageEdgeDropDelegate(
@@ -2270,13 +2304,9 @@ private struct PageEdgeDropOverlay: View {
                 }
                 Spacer()
                 if safePage < pageCount - 1 || currentPageItemCount > 1 {
-                    (isWindowMode ? Color.accentColor.opacity(0.08) : Color.white.opacity(0.07))
+                    Color.black.opacity(0.001)
                         .frame(width: isWindowMode ? 48 : 64)
-                        .overlay(
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundColor(isWindowMode ? .accentColor.opacity(0.85) : .white.opacity(0.80))
-                        )
+                        .contentShape(Rectangle())
                         .onDrop(
                             of: [.text],
                             delegate: PageEdgeDropDelegate(
@@ -2355,7 +2385,7 @@ private struct GridEntryDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag(store: store) }
+        defer { dragState.endDrag(store: store, afterDrop: true) }
         guard let sourceID = dragState.draggedEntryID else { return false }
         // Dropped directly onto its own live-moved placeholder slot
         if sourceID == targetEntry.id {
@@ -2405,7 +2435,7 @@ private struct PageBackgroundDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag(store: store) }
+        defer { dragState.endDrag(store: store, afterDrop: true) }
         guard let sourceID = dragState.draggedEntryID else { return false }
         if store.config.sortOption != .custom {
             store.pages = store.displayedPages()
@@ -2467,7 +2497,7 @@ private struct PageEdgeDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag(store: store) }
+        defer { dragState.endDrag(store: store, afterDrop: true) }
         guard let sourceID = dragState.draggedEntryID else { return false }
         if store.config.sortOption != .custom {
             store.pages = store.displayedPages()
@@ -2531,7 +2561,7 @@ private struct FolderOutsideDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         extractAppOutOfFolder()
-        dragState.endDrag()
+        dragState.endDrag(afterDrop: true)
         return true
     }
 }
@@ -2566,7 +2596,7 @@ private struct FolderInnerDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        dragState.endDrag(store: store)
+        dragState.endDrag(store: store, afterDrop: true)
         return true
     }
 }
@@ -2582,7 +2612,7 @@ private struct FolderCardInnerBackgroundDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        dragState.endDrag()
+        dragState.endDrag(afterDrop: true)
         return true
     }
 }
