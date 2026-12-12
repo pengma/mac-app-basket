@@ -12,39 +12,387 @@ private enum DropIntent: Equatable {
 @MainActor
 private final class LaunchpadDragState: ObservableObject {
     static let shared = LaunchpadDragState()
+
+    // Legacy folder-modal drag state
     var draggedEntryID: String? = nil
     var draggedFolderApp: (app: AppItem, folderID: UUID)? = nil
     var pendingEdgeFlipWorkItem: DispatchWorkItem? = nil
     private var pendingRevealWorkItem: DispatchWorkItem? = nil
     var hasPendingLayoutSave: Bool = false
     private var lastLiveMoveTime: TimeInterval = 0
+
+    // Pure-SwiftUI custom grid drag state (zero AppKit NSDraggingSession -> zero landing ghost)
+    var pagerFrameInRoot: CGRect = .zero
+    var pageTileFrames: [Int: [String: CGRect]] = [:]
+    var scrollTileFrames: [String: CGRect] = [:]
+    private var isPagedDrag: Bool = true
+    private var grabOffset: CGSize = .zero
+    private var localEventMonitor: Any? = nil
+    private var settleWorkItem: DispatchWorkItem? = nil
+    private var currentEdgeDirection: Int = 0
+    private weak var activeStore: LayoutStore? = nil
+    private weak var activeOverlayState: OverlayState? = nil
+    private var onNewFolderCreated: ((UUID) -> Void)? = nil
+
     @Published var isDragging: Bool = false
     @Published var activeDraggedID: String? = nil
     @Published var activeDropTargetID: String? = nil
     @Published var activeDropIntent: DropIntent = .none
 
-    func beginDrag(_ id: String) {
-        cancelEdgeFlip()
-        pendingRevealWorkItem?.cancel()
-        pendingRevealWorkItem = nil
-        draggedEntryID = id
-        draggedFolderApp = nil
-        hasPendingLayoutSave = false
-        lastLiveMoveTime = 0
-        if !isDragging { isDragging = true }
-        if activeDropTargetID != nil { activeDropTargetID = nil }
-        if activeDropIntent != .none { activeDropIntent = .none }
-        // Defer hiding the grid slot by one runloop tick so macOS captures a crisp
-        // full-opacity floating drag icon before the source slot becomes invisible.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.draggedEntryID == id else { return }
-            if self.activeDraggedID != id {
-                self.activeDraggedID = id
+    // Floating single-icon overlay state (observed ONLY by FloatingDraggedTileOverlay)
+    @Published var floatingEntry: GridEntry? = nil
+    @Published var floatingIconSize: CGFloat = 108
+    @Published var floatingIsWindowMode: Bool = false
+    @Published var floatingCenter: CGPoint = .zero
+    @Published var floatingScale: CGFloat = 1.0
+    @Published var isSettlingDrop: Bool = false
+
+    func registerTileFrame(entryID: String, page: Int?, frame: CGRect) {
+        guard frame.width > 1, frame.height > 1 else { return }
+        if let page {
+            if pageTileFrames[page] == nil {
+                pageTileFrames[page] = [:]
             }
+            pageTileFrames[page]?[entryID] = frame
+        } else {
+            scrollTileFrames[entryID] = frame
         }
     }
 
+    func unregisterTileFrame(entryID: String, page: Int?) {
+        if let page {
+            pageTileFrames[page]?.removeValue(forKey: entryID)
+        } else {
+            scrollTileFrames.removeValue(forKey: entryID)
+        }
+    }
+
+    func currentFrameInRoot(for entryID: String, page: Int?) -> CGRect? {
+        if let page {
+            guard let local = pageTileFrames[page]?[entryID] else { return nil }
+            return local.offsetBy(dx: pagerFrameInRoot.minX, dy: pagerFrameInRoot.minY)
+        } else {
+            return scrollTileFrames[entryID]
+        }
+    }
+
+    private func currentCursorInRoot() -> CGPoint? {
+        guard let window = NSApp.keyWindow
+            ?? NSApp.windows.first(where: { $0.isVisible && ($0 is NSPanel) })
+            ?? NSApp.windows.first(where: { $0.isVisible }) else {
+            return nil
+        }
+        let winPt = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let rootH = window.contentView?.bounds.height ?? window.frame.height
+        return CGPoint(x: winPt.x, y: rootH - winPt.y)
+    }
+
+    func beginCustomDrag(
+        entry: GridEntry,
+        iconSize: CGFloat,
+        isWindowMode: Bool,
+        initialPage: Int?,
+        store: LayoutStore,
+        state: OverlayState,
+        onNewFolderCreated: @escaping (UUID) -> Void
+    ) {
+        cancelCustomDragArtifacts()
+        cancelEdgeFlip()
+        pendingRevealWorkItem?.cancel()
+        pendingRevealWorkItem = nil
+
+        let cursor = currentCursorInRoot() ?? .zero
+        let tileRect = currentFrameInRoot(for: entry.id, page: initialPage)
+        let tileCenter = tileRect.map { CGPoint(x: $0.midX, y: $0.midY) } ?? cursor
+
+        draggedEntryID = entry.id
+        draggedFolderApp = nil
+        hasPendingLayoutSave = false
+        lastLiveMoveTime = 0
+        isPagedDrag = (initialPage != nil)
+        activeStore = store
+        activeOverlayState = state
+        self.onNewFolderCreated = onNewFolderCreated
+        currentEdgeDirection = 0
+
+        if let tileRect {
+            let rawDx = cursor.x - tileRect.midX
+            let rawDy = cursor.y - tileRect.midY
+            grabOffset = CGSize(
+                width: min(tileRect.width * 0.5, max(-tileRect.width * 0.5, rawDx)),
+                height: min(tileRect.height * 0.5, max(-tileRect.height * 0.5, rawDy))
+            )
+        } else {
+            grabOffset = .zero
+        }
+
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            isDragging = true
+            isSettlingDrop = false
+            activeDraggedID = entry.id
+            activeDropTargetID = nil
+            activeDropIntent = .none
+            floatingEntry = entry
+            floatingIconSize = iconSize
+            floatingIsWindowMode = isWindowMode
+            floatingCenter = tileCenter
+            floatingScale = 1.0
+        }
+
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+            floatingScale = 1.08
+        }
+
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .leftMouseDragged {
+                self.handleCustomDragMoved()
+            } else if event.type == .leftMouseUp {
+                self.finishCustomDrag()
+            }
+            return event
+        }
+    }
+
+    private func handleCustomDragMoved() {
+        guard let sourceID = draggedEntryID,
+              floatingEntry != nil,
+              !isSettlingDrop,
+              let store = activeStore,
+              let state = activeOverlayState,
+              let cursor = currentCursorInRoot() else {
+            return
+        }
+
+        floatingCenter = CGPoint(
+            x: cursor.x - grabOffset.width,
+            y: cursor.y - grabOffset.height
+        )
+
+        // 1. Cross-page edge flip in paged mode
+        if isPagedDrag && pagerFrameInRoot.width > 1 {
+            let displayedPages = store.displayedPages()
+            let safePage = min(max(0, state.currentPage), max(0, displayedPages.count - 1))
+            let currentPageCount = displayedPages.indices.contains(safePage) ? displayedPages[safePage].count : 0
+            let edgeWidth: CGFloat = floatingIsWindowMode ? 44 : 64
+            let newEdgeDir: Int
+            if cursor.x <= pagerFrameInRoot.minX + edgeWidth && safePage > 0 {
+                newEdgeDir = -1
+            } else if cursor.x >= pagerFrameInRoot.maxX - edgeWidth && (safePage < displayedPages.count - 1 || currentPageCount > 1) {
+                newEdgeDir = 1
+            } else {
+                newEdgeDir = 0
+            }
+
+            if newEdgeDir != currentEdgeDirection {
+                currentEdgeDirection = newEdgeDir
+                cancelEdgeFlip()
+                if newEdgeDir != 0 {
+                    let targetPage = max(0, safePage + newEdgeDir)
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self,
+                              let srcID = self.draggedEntryID,
+                              let store = self.activeStore,
+                              let state = self.activeOverlayState,
+                              !self.isSettlingDrop else { return }
+                        if store.config.sortOption != .custom {
+                            store.pages = store.displayedPages()
+                            store.config.sortOption = .custom
+                        }
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            if store.moveEntry(id: srcID, toPage: targetPage, persist: false) {
+                                self.recordLiveMove()
+                            }
+                            let resolvedPage = store.findLocation(ofEntryID: srcID)?.page
+                                ?? min(targetPage, max(0, store.pages.count - 1))
+                            if state.currentPage != resolvedPage {
+                                state.currentPage = resolvedPage
+                            }
+                        }
+                        // Allow another edge flip after a short pause if still holding at the edge
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                            self?.currentEdgeDirection = 0
+                        }
+                    }
+                    pendingEdgeFlipWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
+                }
+            }
+            if newEdgeDir != 0 {
+                clearAllDropIntent()
+                return
+            }
+        }
+
+        // 2. Hit-test against visible tiles on the current page (or scroll grid)
+        let activePage: Int? = isPagedDrag ? state.currentPage : nil
+        let candidates: [(id: String, frame: CGRect)]
+        if let activePage {
+            let displayedPages = store.displayedPages()
+            let liveIDs: Set<String> = displayedPages.indices.contains(activePage)
+                ? Set(displayedPages[activePage].map(\.id))
+                : []
+            let pageMap = pageTileFrames[activePage] ?? [:]
+            candidates = pageMap.compactMap { id, rect in
+                guard liveIDs.contains(id) else { return nil }
+                return (id, rect.offsetBy(dx: pagerFrameInRoot.minX, dy: pagerFrameInRoot.minY))
+            }
+        } else {
+            let liveIDs = Set(store.displayedFlatEntries().map(\.id))
+            candidates = scrollTileFrames.compactMap { id, rect in
+                guard liveIDs.contains(id) else { return nil }
+                return (id, rect)
+            }
+        }
+
+        let probe = floatingCenter
+        guard let hit = candidates.first(where: { $0.id != sourceID && $0.frame.insetBy(dx: -4, dy: -4).contains(probe) }) else {
+            clearAllDropIntent()
+            return
+        }
+
+        let localX = probe.x - hit.frame.minX
+        let tileW = max(1, hit.frame.width)
+        let isSourceApp = sourceID.hasPrefix("app:")
+        let edgeMargin = max(22, tileW * 0.34)
+        let intent: DropIntent
+        if isSourceApp && localX > edgeMargin && localX < (tileW - edgeMargin) {
+            intent = .combineFolder
+        } else if localX <= tileW * 0.5 {
+            intent = .insertBefore
+        } else {
+            intent = .insertAfter
+        }
+
+        switch intent {
+        case .combineFolder:
+            updateDrop(targetID: hit.id, intent: .combineFolder)
+        case .insertBefore, .insertAfter:
+            clearDrop(for: hit.id)
+            guard canPerformLiveMove(cooldown: 0.14) else { return }
+            if store.config.sortOption != .custom {
+                store.pages = store.displayedPages()
+                store.config.sortOption = .custom
+            }
+            guard let targetLoc = store.findLocation(ofEntryID: hit.id) else { return }
+            let destIdx = (intent == .insertBefore) ? targetLoc.index : (targetLoc.index + 1)
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: destIdx, persist: false) {
+                    recordLiveMove()
+                }
+            }
+        case .none:
+            clearDrop(for: hit.id)
+        }
+    }
+
+    private func finishCustomDrag() {
+        removeLocalMonitor()
+        cancelEdgeFlip()
+        currentEdgeDirection = 0
+
+        guard let sourceID = draggedEntryID,
+              let store = activeStore,
+              let state = activeOverlayState else {
+            endDrag()
+            return
+        }
+
+        // Case 1: Dropped squarely onto another icon -> combine into folder immediately
+        if activeDropIntent == .combineFolder, let targetID = activeDropTargetID {
+            let folderCallback = onNewFolderCreated
+            if store.config.sortOption != .custom {
+                store.pages = store.displayedPages()
+                store.config.sortOption = .custom
+            }
+            var createdFolderID: UUID? = nil
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                if let outcome = store.combineAppsIntoFolder(sourceAppID: sourceID, targetEntryID: targetID),
+                   outcome.isNew {
+                    createdFolderID = outcome.folderID
+                }
+            }
+            hasPendingLayoutSave = false
+            clearCustomDragStateImmediately()
+            if let folderID = createdFolderID {
+                folderCallback?(folderID)
+            }
+            return
+        }
+
+        // Case 2: Normal reorder / landing -> smoothly glide single floating icon into destination slot,
+        // then swap atomically with the hidden grid slot in the exact same non-animated frame (zero ghost!).
+        if hasPendingLayoutSave {
+            hasPendingLayoutSave = false
+            store.saveLayout()
+        }
+
+        let targetPage: Int? = isPagedDrag ? (store.findLocation(ofEntryID: sourceID)?.page ?? state.currentPage) : nil
+        let destRect = currentFrameInRoot(for: sourceID, page: targetPage)
+        draggedEntryID = nil
+        activeDropTargetID = nil
+        activeDropIntent = .none
+
+        if let destRect {
+            let destCenter = CGPoint(x: destRect.midX, y: destRect.midY)
+            isSettlingDrop = true
+            withAnimation(.easeOut(duration: 0.15)) {
+                floatingCenter = destCenter
+                floatingScale = 1.0
+            }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.clearCustomDragStateImmediately()
+            }
+            settleWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.155, execute: work)
+        } else {
+            clearCustomDragStateImmediately()
+        }
+    }
+
+    private func clearCustomDragStateImmediately() {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            draggedEntryID = nil
+            draggedFolderApp = nil
+            isDragging = false
+            isSettlingDrop = false
+            activeDraggedID = nil
+            activeDropTargetID = nil
+            activeDropIntent = .none
+            floatingEntry = nil
+            floatingScale = 1.0
+        }
+        onNewFolderCreated = nil
+    }
+
+    private func removeLocalMonitor() {
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            localEventMonitor = nil
+        }
+    }
+
+    private func cancelCustomDragArtifacts() {
+        removeLocalMonitor()
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+    }
+
+    private func clearAllDropIntent() {
+        if activeDropTargetID != nil { activeDropTargetID = nil }
+        if activeDropIntent != .none { activeDropIntent = .none }
+    }
+
     func beginFolderAppDrag(_ app: AppItem, folderID: UUID) {
+        cancelCustomDragArtifacts()
         cancelEdgeFlip()
         pendingRevealWorkItem?.cancel()
         pendingRevealWorkItem = nil
@@ -91,24 +439,31 @@ private final class LaunchpadDragState: ObservableObject {
     }
 
     func endDrag(store: LayoutStore? = nil, afterDrop: Bool = false) {
+        cancelCustomDragArtifacts()
         cancelEdgeFlip()
         pendingRevealWorkItem?.cancel()
         pendingRevealWorkItem = nil
+        currentEdgeDirection = 0
         if hasPendingLayoutSave {
             hasPendingLayoutSave = false
             (store ?? LayoutStore.shared).saveLayout()
         }
         let revealedID = activeDraggedID
+        let hadFolderDrag = (draggedFolderApp != nil)
         draggedEntryID = nil
         draggedFolderApp = nil
-        if isDragging { isDragging = false }
-        if activeDropTargetID != nil { activeDropTargetID = nil }
-        if activeDropIntent != .none { activeDropIntent = .none }
+        onNewFolderCreated = nil
 
-        if afterDrop, let revealedID {
-            // Keep the underlying grid slot hidden while AppKit's NSDraggingSession
-            // finishes dissolving the floating drag preview (~0.14s), then reveal cleanly
-            // in a single non-animated frame so there is zero double-image on mouse-up.
+        if afterDrop && hadFolderDrag, let revealedID {
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                if isDragging { isDragging = false }
+                if isSettlingDrop { isSettlingDrop = false }
+                if floatingEntry != nil { floatingEntry = nil }
+                if activeDropTargetID != nil { activeDropTargetID = nil }
+                if activeDropIntent != .none { activeDropIntent = .none }
+            }
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.activeDraggedID == revealedID else { return }
                 var noAnim = Transaction()
@@ -119,13 +474,9 @@ private final class LaunchpadDragState: ObservableObject {
                 self.pendingRevealWorkItem = nil
             }
             pendingRevealWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
-        } else if activeDraggedID != nil {
-            var noAnim = Transaction()
-            noAnim.disablesAnimations = true
-            withTransaction(noAnim) {
-                activeDraggedID = nil
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        } else {
+            clearCustomDragStateImmediately()
         }
     }
 
@@ -332,7 +683,13 @@ struct LaunchpadView: View {
                         .transition(.scale(scale: 0.92).combined(with: .opacity))
                         .zIndex(30)
                 }
+
+                // Pure-SwiftUI floating dragged icon overlay (zero AppKit NSDraggingSession -> zero landing ghost)
+                FloatingDraggedTileOverlay(dragState: dragState, store: store)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .zIndex(50)
             }
+            .coordinateSpace(name: "launchpadRoot")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: state.isAppearing) { _, appearing in
@@ -795,10 +1152,10 @@ struct LaunchpadView: View {
         tidyMenu.autoenablesItems = false
         let tidyTips = [
             L10n.t("默认已开启自由拖拽排序：", "Drag-to-reorder is always on:"),
-            L10n.t("• 按住任意应用拖动到目标图标左右两侧即可移动", "• Drag an app to the left/right side of another icon to move"),
+            L10n.t("• 轻按住应用图标片刻即可提起并拖动排序", "• Press and hold an app briefly to lift and reorder"),
             L10n.t("• 拖动到图标正中央可合并为文件夹", "• Drop onto the center of an icon to create a folder"),
             L10n.t("• 拖动到屏幕左/右边缘可自动翻页跨页移动", "• Drag to the left/right screen edge to move across pages"),
-            L10n.t("• 全屏与窗口模式共享同一套排序并自动保存", "• Fullscreen & Window modes share and save your exact order")
+            L10n.t("• 直接左右拖动鼠标可顺滑切换应用页面", "• Click and drag left/right anywhere to switch pages")
         ]
         for tip in tidyTips {
             let tipItem = NSMenuItem(title: tip, action: nil, keyEquivalent: "")
@@ -983,30 +1340,12 @@ struct LaunchpadView: View {
                         .frame(maxWidth: gridMaxWidth)
                         .frame(height: isWindowMode ? pageH : min(pageH, gridBlockHeight), alignment: .top)
                     }
+                    .coordinateSpace(name: "pageCanvas")
                     .frame(width: pageW, height: pageH, alignment: isWindowMode ? .top : .center)
-                    .onDrop(
-                        of: [.text],
-                        delegate: PageBackgroundDropDelegate(
-                            pageIndex: pageIdx,
-                            dragState: dragState,
-                            store: store
-                        )
-                    )
                 }
                 .frame(width: pageW, height: pageH)
-
-                PageEdgeDropOverlay(
-                    dragState: dragState,
-                    store: store,
-                    state: state,
-                    safePage: safePage,
-                    pageCount: displayedPages.count,
-                    currentPageItemCount: displayedPages.indices.contains(safePage) ? displayedPages[safePage].count : 0,
-                    isWindowMode: isWindowMode,
-                    pageW: pageW,
-                    pageH: pageH
-                )
             }
+            .background(PagerFrameReporter(frame: pagerGeo.frame(in: .named("launchpadRoot")), dragState: dragState))
             .frame(width: pageW, height: pageH, alignment: .center)
         }
         .clipped()
@@ -1056,8 +1395,6 @@ struct LaunchpadView: View {
             return false
         }()
 
-        let approxTileWidth = resolvedIconSize + (isWindowMode ? 32 : 44)
-
         // Radial inward convergence vector from the four edges toward grid center.
         // In vertical scroll mode (page == nil), skip radial entry transforms on lazily-materialized lower rows
         // so vertical scrolling stays locked at 120fps without per-row animation overhead.
@@ -1078,6 +1415,7 @@ struct LaunchpadView: View {
             : (1.14 + min(0.08, radialDist * 0.02))
         let entryDelay = state.isAppearing ? Double(radialDist) * 0.004 : 0.0
         let isVisible = state.isAppearing || !shouldAnimateEntry
+        let totalPages = page != nil ? store.displayedPages().count : 1
 
         return GridEntryTile(
             entry: entry,
@@ -1089,6 +1427,25 @@ struct LaunchpadView: View {
             isSelectedForFolder: isSelectedForFolder,
             jigglePhase: index % 2 == 0 ? 1.0 : -1.0,
             dragState: dragState,
+            pagerDragController: page != nil ? pagerDragController : nil,
+            pageCount: totalPages,
+            onBeginCustomDrag: {
+                dragState.beginCustomDrag(
+                    entry: entry,
+                    iconSize: resolvedIconSize,
+                    isWindowMode: isWindowMode,
+                    initialPage: page,
+                    store: store,
+                    state: state,
+                    onNewFolderCreated: { folderID in
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            state.selectedAppPathsForFolder = []
+                            state.autoFocusFolderTitle = true
+                            state.openFolderID = folderID
+                        }
+                    }
+                )
+            },
             onTap: {
                 dragState.endDrag()
                 if state.isJiggleMode {
@@ -1128,6 +1485,7 @@ struct LaunchpadView: View {
                 state.uninstallingApp = app
             }
         )
+        .background(TileFrameReporter(entryID: entry.id, page: page, dragState: dragState))
         .scaleEffect(isVisible ? 1.0 : initialScale)
         .offset(
             x: isVisible ? 0 : nx * spreadX,
@@ -1141,26 +1499,6 @@ struct LaunchpadView: View {
                     : .easeIn(duration: 0.14))
                 : nil,
             value: state.isAppearing
-        )
-        .onDrag {
-            dragState.beginDrag(entry.id)
-            return NSItemProvider(object: entry.id as NSString)
-        }
-        .onDrop(
-            of: [.text],
-            delegate: GridEntryDropDelegate(
-                targetEntry: entry,
-                tileWidth: approxTileWidth,
-                dragState: dragState,
-                store: store,
-                onNewFolderCreated: { folderID in
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        state.selectedAppPathsForFolder = []
-                        state.autoFocusFolderTitle = true
-                        state.openFolderID = folderID
-                    }
-                }
-            )
         )
     }
 
@@ -1907,6 +2245,119 @@ private struct JiggleModifier: ViewModifier {
     }
 }
 
+/// Arbitrates tap vs. immediate horizontal mouse page-swipe vs. deliberate brief press-and-hold (0.20s) app drag.
+/// Prevents accidental app moves when swiping pages with a mouse, especially in compact Window mode.
+@MainActor
+private final class TileInteractionController: ObservableObject {
+    private var isPressed = false
+    private var didCancelHold = false
+    private var didTriggerCustomDrag = false
+    private var didStartPageSwipe = false
+    private var maxDragDistance: CGFloat = 0
+    private var holdWorkItem: DispatchWorkItem?
+
+    func handleChanged(
+        translation: CGSize,
+        dragState: LaunchpadDragState,
+        pagerDragController: NativePagedDragController?,
+        pageCount: Int,
+        onBeginCustomDrag: @escaping () -> Void
+    ) {
+        if !isPressed {
+            isPressed = true
+            didCancelHold = false
+            didTriggerCustomDrag = false
+            didStartPageSwipe = false
+            maxDragDistance = 0
+            holdWorkItem?.cancel()
+
+            let work = DispatchWorkItem { [weak self] in
+                guard let self,
+                      self.isPressed,
+                      !self.didCancelHold,
+                      !self.didStartPageSwipe,
+                      !dragState.isDragging,
+                      (NSEvent.pressedMouseButtons & 1) != 0 else {
+                    return
+                }
+                self.didTriggerCustomDrag = true
+                onBeginCustomDrag()
+            }
+            holdWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
+        }
+
+        guard !didTriggerCustomDrag else { return }
+
+        let dx = translation.width
+        let dy = translation.height
+        let dist = hypot(dx, dy)
+        maxDragDistance = max(maxDragDistance, dist)
+
+        // Moving >= 6pt before the 0.20s hold threshold immediately cancels app drag
+        // and routes horizontal drags directly to the page switcher.
+        if dist >= 6 {
+            didCancelHold = true
+            holdWorkItem?.cancel()
+            holdWorkItem = nil
+
+            if !didStartPageSwipe,
+               let pager = pagerDragController,
+               pageCount > 1,
+               !dragState.isDragging,
+               abs(dx) >= abs(dy) * 0.65 {
+                didStartPageSwipe = true
+                pager.handleMouseDragChanged(translationX: dx, translationY: dy)
+                return
+            }
+        }
+
+        if didStartPageSwipe, let pager = pagerDragController, !dragState.isDragging {
+            pager.handleMouseDragChanged(translationX: dx, translationY: dy)
+        }
+    }
+
+    func handleEnded(
+        translation: CGSize,
+        predictedEndTranslation: CGSize,
+        pagerDragController: NativePagedDragController?,
+        onTap: () -> Void
+    ) {
+        holdWorkItem?.cancel()
+        holdWorkItem = nil
+
+        let wasCustomDrag = didTriggerCustomDrag
+        let wasPageSwipe = didStartPageSwipe
+        let dist = maxDragDistance
+
+        reset()
+
+        if wasCustomDrag {
+            return
+        }
+        if wasPageSwipe, let pager = pagerDragController {
+            pager.handleMouseDragEnded(
+                translationX: translation.width,
+                predictedEndTranslationX: predictedEndTranslation.width
+            )
+            return
+        }
+        if dist < 6 {
+            onTap()
+        }
+    }
+
+    func reset() {
+        holdWorkItem?.cancel()
+        holdWorkItem = nil
+        isPressed = false
+        didCancelHold = false
+        didTriggerCustomDrag = false
+        didStartPageSwipe = false
+        maxDragDistance = 0
+    }
+}
+
 private struct GridEntryTile: View {
     let entry: GridEntry
     @ObservedObject var store: LayoutStore
@@ -1917,6 +2368,9 @@ private struct GridEntryTile: View {
     let isSelectedForFolder: Bool
     let jigglePhase: Double
     let dragState: LaunchpadDragState?
+    var pagerDragController: NativePagedDragController? = nil
+    var pageCount: Int = 1
+    var onBeginCustomDrag: (() -> Void)? = nil
     let onTap: () -> Void
     let onDismissOverlay: () -> Void
     let onRequestRename: (AppItem) -> Void
@@ -1925,6 +2379,7 @@ private struct GridEntryTile: View {
     let onRequestUninstall: (AppItem) -> Void
 
     @StateObject private var visual = TileVisualState()
+    @StateObject private var interaction = TileInteractionController()
 
     private var canUninstall: Bool {
         if case .app(let app) = entry {
@@ -1935,104 +2390,8 @@ private struct GridEntryTile: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: isWindowMode ? 5 : 4) {
-                ZStack {
-                    Group {
-                        switch entry {
-                        case .app(let app):
-                            Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: iconSize, height: iconSize)
-                                .shadow(color: .black.opacity(isWindowMode ? 0.14 : 0.28), radius: isWindowMode ? 5 : 8, y: isWindowMode ? 2 : 4)
-                        case .folder(let folder):
-                            FolderPreviewIcon(folder: folder, size: iconSize, isWindowMode: isWindowMode)
-                        }
-                    }
-                    .scaleEffect(visual.isHovering && !isJiggleMode ? 1.05 : 1.0)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(isSelectedForFolder ? Color.accentColor : Color.clear, lineWidth: 2.5)
-                            .padding(-4)
-                    )
-                    .animation(.easeOut(duration: 0.14), value: visual.isHovering)
-
-                    // Top-left uninstall X badge in jiggle mode (matches macOS Launchpad / LaunchOS)
-                    if isJiggleMode && canUninstall, case .app(let app) = entry {
-                        VStack {
-                            HStack {
-                                Button {
-                                    onRequestUninstall(app)
-                                } label: {
-                                    ZStack {
-                                        Circle()
-                                            .fill(Color.white.opacity(0.92))
-                                            .frame(width: 24, height: 24)
-                                            .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 10.5, weight: .bold))
-                                            .foregroundColor(.black.opacity(0.78))
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .offset(x: -6, y: -6)
-                                Spacer()
-                            }
-                            Spacer()
-                        }
-                        .frame(width: iconSize, height: iconSize)
-                        .transition(.scale.combined(with: .opacity))
-                    }
-
-                    // Top-right selection checkmark badge in jiggle mode (for multi-select folder merging)
-                    if isJiggleMode && isSelectedForFolder, case .app = entry {
-                        VStack {
-                            HStack {
-                                Spacer()
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.accentColor)
-                                        .frame(width: 22, height: 22)
-                                        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .foregroundColor(.white)
-                                }
-                                .offset(x: 6, y: -6)
-                            }
-                            Spacer()
-                        }
-                        .frame(width: iconSize, height: iconSize)
-                        .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
-
-                Text(store.displayName(for: entry))
-                    .font(.system(size: isWindowMode ? 12.5 : 13.5, weight: isWindowMode ? .regular : .medium))
-                    .foregroundColor(isWindowMode ? .primary : .white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
-                    .frame(maxWidth: isWindowMode ? 116 : 144)
-            }
-            .padding(.vertical, isWindowMode ? 4 : 3)
-            .padding(.horizontal, isWindowMode ? 4 : 6)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                visual.isHovering = hovering
-                if hovering, let dragState, dragState.isDragging, NSEvent.pressedMouseButtons == 0 {
-                    dragState.endDrag()
-                }
-            }
-            .onTapGesture {
-                onTap()
-            }
-            .contextMenu {
-                contextMenuContent
-            }
-            .modifier(OptionalTileDragAppearanceModifier(entryID: entry.id, dragState: dragState))
+            tileBody
+                .modifier(OptionalTileDragAppearanceModifier(entryID: entry.id, dragState: dragState))
 
             if let dragState {
                 TileDropHighlightOverlay(
@@ -2042,6 +2401,136 @@ private struct GridEntryTile: View {
                     isWindowMode: isWindowMode
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private var tileBody: some View {
+        let base = VStack(spacing: isWindowMode ? 5 : 4) {
+            ZStack {
+                Group {
+                    switch entry {
+                    case .app(let app):
+                        Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: iconSize, height: iconSize)
+                            .shadow(color: .black.opacity(isWindowMode ? 0.14 : 0.28), radius: isWindowMode ? 5 : 8, y: isWindowMode ? 2 : 4)
+                    case .folder(let folder):
+                        FolderPreviewIcon(folder: folder, size: iconSize, isWindowMode: isWindowMode)
+                    }
+                }
+                .scaleEffect(visual.isHovering && !isJiggleMode ? 1.05 : 1.0)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(isSelectedForFolder ? Color.accentColor : Color.clear, lineWidth: 2.5)
+                        .padding(-4)
+                )
+                .animation(.easeOut(duration: 0.14), value: visual.isHovering)
+
+                // Top-left uninstall X badge in jiggle mode (matches macOS Launchpad / LaunchOS)
+                if isJiggleMode && canUninstall, case .app(let app) = entry {
+                    VStack {
+                        HStack {
+                            Button {
+                                onRequestUninstall(app)
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.white.opacity(0.92))
+                                        .frame(width: 24, height: 24)
+                                        .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(.black.opacity(0.78))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: -6, y: -6)
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                    .frame(width: iconSize, height: iconSize)
+                    .transition(.scale.combined(with: .opacity))
+                }
+
+                // Top-right selection checkmark badge in jiggle mode (for multi-select folder merging)
+                if isJiggleMode && isSelectedForFolder, case .app = entry {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            ZStack {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 22, height: 22)
+                                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(.white)
+                            }
+                            .offset(x: 6, y: -6)
+                        }
+                        Spacer()
+                    }
+                    .frame(width: iconSize, height: iconSize)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
+
+            Text(store.displayName(for: entry))
+                .font(.system(size: isWindowMode ? 12.5 : 13.5, weight: isWindowMode ? .regular : .medium))
+                .foregroundColor(isWindowMode ? .primary : .white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
+                .frame(maxWidth: isWindowMode ? 116 : 144)
+        }
+        .padding(.vertical, isWindowMode ? 4 : 3)
+        .padding(.horizontal, isWindowMode ? 2 : 4)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            visual.isHovering = hovering
+            if hovering, let dragState, dragState.isDragging, !dragState.isSettlingDrop, NSEvent.pressedMouseButtons == 0 {
+                dragState.endDrag()
+            }
+        }
+        .contextMenu {
+            contextMenuContent
+        }
+
+        if let dragState, let onBeginCustomDrag {
+            base
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { value in
+                            interaction.handleChanged(
+                                translation: value.translation,
+                                dragState: dragState,
+                                pagerDragController: pagerDragController,
+                                pageCount: pageCount,
+                                onBeginCustomDrag: onBeginCustomDrag
+                            )
+                        }
+                        .onEnded { value in
+                            interaction.handleEnded(
+                                translation: value.translation,
+                                predictedEndTranslation: value.predictedEndTranslation,
+                                pagerDragController: pagerDragController,
+                                onTap: onTap
+                            )
+                        }
+                )
+                .onDisappear {
+                    interaction.reset()
+                }
+        } else {
+            base
+                .onTapGesture {
+                    onTap()
+                }
         }
     }
 
@@ -2273,250 +2762,90 @@ private struct TileDropHighlightOverlay: View {
     }
 }
 
-/// Isolated page-edge overlay so showing/hiding cross-page drop zones never re-renders the grid.
-private struct PageEdgeDropOverlay: View {
-    @ObservedObject var dragState: LaunchpadDragState
-    let store: LayoutStore
-    let state: OverlayState
-    let safePage: Int
-    let pageCount: Int
-    let currentPageItemCount: Int
-    let isWindowMode: Bool
-    let pageW: CGFloat
-    let pageH: CGFloat
+/// Lightweight frame reporter for the paged grid viewport in launchpadRoot coordinates (zero re-renders).
+private struct PagerFrameReporter: View {
+    let frame: CGRect
+    let dragState: LaunchpadDragState
 
     var body: some View {
-        if dragState.isDragging {
-            HStack(spacing: 0) {
-                if safePage > 0 {
-                    Color.black.opacity(0.001)
-                        .frame(width: isWindowMode ? 48 : 64)
-                        .contentShape(Rectangle())
-                        .onDrop(
-                            of: [.text],
-                            delegate: PageEdgeDropDelegate(
-                                targetPage: safePage - 1,
-                                dragState: dragState,
-                                store: store,
-                                state: state
-                            )
-                        )
-                }
-                Spacer()
-                if safePage < pageCount - 1 || currentPageItemCount > 1 {
-                    Color.black.opacity(0.001)
-                        .frame(width: isWindowMode ? 48 : 64)
-                        .contentShape(Rectangle())
-                        .onDrop(
-                            of: [.text],
-                            delegate: PageEdgeDropDelegate(
-                                targetPage: safePage + 1,
-                                dragState: dragState,
-                                store: store,
-                                state: state
-                            )
-                        )
+        Color.clear
+            .onAppear {
+                if frame.width > 1, frame.height > 1 {
+                    dragState.pagerFrameInRoot = frame
                 }
             }
-            .frame(width: pageW, height: pageH)
-        }
+            .onChange(of: frame) { _, newFrame in
+                if newFrame.width > 1, newFrame.height > 1 {
+                    dragState.pagerFrameInRoot = newFrame
+                }
+            }
+            .allowsHitTesting(false)
     }
 }
 
-private struct GridEntryDropDelegate: DropDelegate {
-    let targetEntry: GridEntry
-    let tileWidth: CGFloat
+/// Lightweight per-tile geometry reporter for pure-SwiftUI hit-testing & exact landing glide (zero re-renders).
+private struct TileFrameReporter: View {
+    let entryID: String
+    let page: Int?
     let dragState: LaunchpadDragState
-    let store: LayoutStore
-    let onNewFolderCreated: (UUID) -> Void
 
-    private func computeIntent(location: CGPoint, sourceID: String) -> DropIntent {
-        guard sourceID != targetEntry.id else { return .none }
-        let isSourceApp = sourceID.hasPrefix("app:")
-        // Outer 34% left/right zones immediately glide icons aside for iPhone-style live reordering;
-        // hovering squarely in the center 32% shows the frosted folder-combine halo.
-        let edgeMargin = max(24, tileWidth * 0.34)
-        if isSourceApp && location.x > edgeMargin && location.x < (tileWidth - edgeMargin) {
-            return .combineFolder
-        } else if location.x <= tileWidth * 0.5 {
-            return .insertBefore
-        } else {
-            return .insertAfter
-        }
-    }
-
-    private func handleLiveHover(location: CGPoint, sourceID: String) {
-        let intent = computeIntent(location: location, sourceID: sourceID)
-        switch intent {
-        case .combineFolder:
-            dragState.updateDrop(targetID: targetEntry.id, intent: .combineFolder)
-        case .insertBefore, .insertAfter:
-            dragState.clearDrop(for: targetEntry.id)
-            guard dragState.canPerformLiveMove(cooldown: 0.14) else { return }
-            if store.config.sortOption != .custom {
-                store.pages = store.displayedPages()
-                store.config.sortOption = .custom
-            }
-            guard let targetLoc = store.findLocation(ofEntryID: targetEntry.id) else { return }
-            let destIdx = (intent == .insertBefore) ? targetLoc.index : (targetLoc.index + 1)
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: destIdx, persist: false) {
-                    dragState.recordLiveMove()
+    var body: some View {
+        GeometryReader { geo in
+            let frame = geo.frame(in: page != nil ? .named("pageCanvas") : .named("launchpadRoot"))
+            Color.clear
+                .onAppear {
+                    dragState.registerTileFrame(entryID: entryID, page: page, frame: frame)
                 }
-            }
-        case .none:
-            dragState.clearDrop(for: targetEntry.id)
-        }
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard let sourceID = dragState.draggedEntryID else { return }
-        handleLiveHover(location: info.location, sourceID: sourceID)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard let sourceID = dragState.draggedEntryID else { return DropProposal(operation: .forbidden) }
-        handleLiveHover(location: info.location, sourceID: sourceID)
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        dragState.clearDrop(for: targetEntry.id)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag(store: store, afterDrop: true) }
-        guard let sourceID = dragState.draggedEntryID else { return false }
-        // Dropped directly onto its own live-moved placeholder slot
-        if sourceID == targetEntry.id {
-            return true
-        }
-        let intent = computeIntent(location: info.location, sourceID: sourceID)
-
-        if store.config.sortOption != .custom {
-            store.pages = store.displayedPages()
-            store.config.sortOption = .custom
-        }
-        guard let targetLoc = store.findLocation(ofEntryID: targetEntry.id) else { return false }
-
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-            switch intent {
-            case .combineFolder:
-                if let outcome = store.combineAppsIntoFolder(sourceAppID: sourceID, targetEntryID: targetEntry.id),
-                   outcome.isNew {
-                    onNewFolderCreated(outcome.folderID)
+                .onChange(of: frame) { _, newFrame in
+                    dragState.registerTileFrame(entryID: entryID, page: page, frame: newFrame)
                 }
-            case .insertBefore:
-                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index, persist: false) {
-                    dragState.hasPendingLayoutSave = true
+                .onDisappear {
+                    dragState.unregisterTileFrame(entryID: entryID, page: page)
                 }
-            case .insertAfter:
-                if store.moveEntry(id: sourceID, toPage: targetLoc.page, targetIndex: targetLoc.index + 1, persist: false) {
-                    dragState.hasPendingLayoutSave = true
-                }
-            case .none:
-                break
-            }
         }
-        return intent != .none
+        .allowsHitTesting(false)
     }
 }
 
-private struct PageBackgroundDropDelegate: DropDelegate {
-    let pageIndex: Int
-    let dragState: LaunchpadDragState
-    let store: LayoutStore
+/// Isolated 120Hz floating dragged tile overlay. Renders the single lifted icon & label directly in SwiftUI
+/// without AppKit NSDraggingSession, then glides cleanly into its destination slot and swaps atomically (zero ghost).
+private struct FloatingDraggedTileOverlay: View {
+    @ObservedObject var dragState: LaunchpadDragState
+    @ObservedObject var store: LayoutStore
 
-    // Never live-move to the end of the page during hover: the 16pt spacing between adjacent
-    // grid tiles falls through to this background delegate and would otherwise shift every row below.
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard dragState.draggedEntryID != nil else { return DropProposal(operation: .forbidden) }
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag(store: store, afterDrop: true) }
-        guard let sourceID = dragState.draggedEntryID else { return false }
-        if store.config.sortOption != .custom {
-            store.pages = store.displayedPages()
-            store.config.sortOption = .custom
-        }
-        // If the item is already on this page (e.g. released in a gap after live-reordering),
-        // keep its current live-reordered slot instead of jumping to the end of the page.
-        if let src = store.findLocation(ofEntryID: sourceID), src.page == pageIndex {
-            return true
-        }
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-            let targetCount = store.pages.indices.contains(pageIndex) ? store.pages[pageIndex].count : 0
-            if store.moveEntry(id: sourceID, toPage: pageIndex, targetIndex: targetCount, persist: false) {
-                dragState.hasPendingLayoutSave = true
-            }
-        }
-        return true
-    }
-}
-
-private struct PageEdgeDropDelegate: DropDelegate {
-    let targetPage: Int
-    let dragState: LaunchpadDragState
-    let store: LayoutStore
-    let state: OverlayState
-
-    func dropEntered(info: DropInfo) {
-        guard dragState.draggedEntryID != nil else { return }
-        dragState.cancelEdgeFlip()
-        let pageToSwitch = max(0, targetPage)
-        let work = DispatchWorkItem { [state, dragState, store] in
-            guard let sourceID = dragState.draggedEntryID else { return }
-            if store.config.sortOption != .custom {
-                store.pages = store.displayedPages()
-                store.config.sortOption = .custom
-            }
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                if store.moveEntry(id: sourceID, toPage: pageToSwitch, persist: false) {
-                    dragState.recordLiveMove()
+    var body: some View {
+        if let entry = dragState.floatingEntry {
+            let iconSize = dragState.floatingIconSize
+            let isWindowMode = dragState.floatingIsWindowMode
+            VStack(spacing: isWindowMode ? 5 : 4) {
+                Group {
+                    switch entry {
+                    case .app(let app):
+                        Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: iconSize, height: iconSize)
+                            .shadow(color: .black.opacity(isWindowMode ? 0.22 : 0.36), radius: isWindowMode ? 10 : 14, y: isWindowMode ? 5 : 7)
+                    case .folder(let folder):
+                        FolderPreviewIcon(folder: folder, size: iconSize, isWindowMode: isWindowMode)
+                    }
                 }
-                let resolvedPage = store.findLocation(ofEntryID: sourceID)?.page
-                    ?? min(pageToSwitch, max(0, store.pages.count - 1))
-                if state.currentPage != resolvedPage {
-                    state.currentPage = resolvedPage
-                }
+
+                Text(store.displayName(for: entry))
+                    .font(.system(size: isWindowMode ? 12.5 : 13.5, weight: isWindowMode ? .regular : .medium))
+                    .foregroundColor(isWindowMode ? .primary : .white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
+                    .frame(maxWidth: isWindowMode ? 116 : 144)
             }
+            .padding(.vertical, isWindowMode ? 4 : 3)
+            .padding(.horizontal, isWindowMode ? 2 : 4)
+            .scaleEffect(dragState.floatingScale)
+            .position(dragState.floatingCenter)
+            .allowsHitTesting(false)
         }
-        dragState.pendingEdgeFlipWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
-    }
-
-    func dropExited(info: DropInfo) {
-        dragState.cancelEdgeFlip()
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard dragState.draggedEntryID != nil else { return DropProposal(operation: .forbidden) }
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        defer { dragState.endDrag(store: store, afterDrop: true) }
-        guard let sourceID = dragState.draggedEntryID else { return false }
-        if store.config.sortOption != .custom {
-            store.pages = store.displayedPages()
-            store.config.sortOption = .custom
-        }
-        let pageToSwitch = max(0, targetPage)
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-            if let src = store.findLocation(ofEntryID: sourceID), src.page == pageToSwitch {
-                state.currentPage = min(pageToSwitch, max(0, store.pages.count - 1))
-            } else {
-                if store.moveEntry(id: sourceID, toPage: pageToSwitch, persist: false) {
-                    dragState.hasPendingLayoutSave = true
-                }
-                let resolvedPage = store.findLocation(ofEntryID: sourceID)?.page
-                    ?? min(pageToSwitch, max(0, store.pages.count - 1))
-                state.currentPage = resolvedPage
-            }
-        }
-        return true
     }
 }
 
