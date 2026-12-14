@@ -7,6 +7,7 @@ final class LayoutStore: ObservableObject {
     static let shared = LayoutStore()
 
     @Published var pages: [[GridEntry]] = []
+    @Published private(set) var iconRefreshGeneration: Int = 0
     @Published var config: PinchPadConfig = PinchPadConfig() {
         didSet {
             guard !isLoadingConfig else { return }
@@ -35,6 +36,8 @@ final class LayoutStore: ObservableObject {
     private var watchedDirectoryPaths: Set<String> = []
     private let watcherQueue = DispatchQueue(label: "com.appbasket.appdir.watcher", qos: .utility)
     private var pendingWatcherRescanWorkItem: DispatchWorkItem?
+    private var recentlyAddedAppTimestamps: [String: TimeInterval] = [:]
+    private var pendingIconRefreshWorkItems: [DispatchWorkItem] = []
     private var backgroundScanGeneration: Int = 0
     private var lastBackgroundScanTime: TimeInterval = 0
     private(set) var layoutMutationCount: Int = 0
@@ -613,8 +616,49 @@ final class LayoutStore: ObservableObject {
             self?.refreshInstalledAppsInBackground(force: true)
         }
         pendingWatcherRescanWorkItem = work
-        // Brief debounce so App Store / DMG installs finish copying bundle resources before scanning
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        // 1.5s debounce gives small/medium installs time to finish before scanning;
+        // large DMG copies are additionally covered by staggered icon refreshes below.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    /// Schedules staggered icon cache invalidations (+3s, +8s, +18s) for newly installed apps.
+    /// kqueue on `/Applications` only fires when the `.app` directory is created, not when Finder finishes
+    /// copying large `Contents/Resources` inside it—so without this, large installs can stay stuck on ⊘.
+    private func scheduleDelayedIconRefresh(for addedPaths: Set<String>) {
+        guard !addedPaths.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        for path in addedPaths {
+            recentlyAddedAppTimestamps[path] = now
+        }
+        // Prune stale entries older than 60s
+        recentlyAddedAppTimestamps = recentlyAddedAppTimestamps.filter { (now - $0.value) < 60.0 }
+
+        for item in pendingIconRefreshWorkItems {
+            item.cancel()
+        }
+        pendingIconRefreshWorkItems.removeAll()
+
+        let delays: [TimeInterval] = [3.0, 8.0, 18.0]
+        for delay in delays {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.invalidateRecentlyAddedIcons()
+            }
+            pendingIconRefreshWorkItems.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func invalidateRecentlyAddedIcons() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let activePaths = recentlyAddedAppTimestamps.filter { (now - $0.value) < 60.0 }
+        recentlyAddedAppTimestamps = activePaths
+        guard !activePaths.isEmpty else { return }
+
+        for path in activePaths.keys {
+            IconCache.shared.remove(for: path)
+        }
+        iconRefreshGeneration &+= 1
     }
 
     /// Scans installed apps off the main thread and updates pages only when apps were added, removed, or renamed.
@@ -622,6 +666,11 @@ final class LayoutStore: ObservableObject {
     func refreshInstalledAppsInBackground(force: Bool = false) {
         // Also attach watchers for any user Applications folders created after launch
         startDirectoryWatchers()
+
+        // Refresh any recently installed apps in case their copy just completed before the user opened the overlay
+        if !recentlyAddedAppTimestamps.isEmpty {
+            invalidateRecentlyAddedIcons()
+        }
 
         let now = ProcessInfo.processInfo.systemUptime
         if !force && (now - lastBackgroundScanTime) < 30.0 {
@@ -651,6 +700,10 @@ final class LayoutStore: ObservableObject {
                     IconCache.shared.remove(for: path)
                 }
                 self.applyScannedResult(scanned, preserveLayout: true)
+                self.iconRefreshGeneration &+= 1
+                if !addedPaths.isEmpty {
+                    self.scheduleDelayedIconRefresh(for: addedPaths)
+                }
             }
         }
     }
@@ -658,6 +711,7 @@ final class LayoutStore: ObservableObject {
     func rescanApps(preserveLayout: Bool = true) {
         let scanned = AppScanner.scanAllApps()
         applyScannedResult(scanned, preserveLayout: preserveLayout)
+        iconRefreshGeneration &+= 1
     }
 
     private func applyScannedResult(_ scanned: ScannedAppsResult, preserveLayout: Bool) {

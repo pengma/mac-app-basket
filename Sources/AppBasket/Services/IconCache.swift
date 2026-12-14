@@ -23,8 +23,11 @@ final class IconCache {
         // Pre-rasterize into a single 2x Retina bitmap (256x256px) so SwiftUI & CoreAnimation never
         // re-decode multi-representation 1024x1024 .icns bundles during 120Hz paging or hover.
         let rasterized = Self.rasterize(source: raw, size: size)
-        let px = Int(size * 2)
-        cache.setObject(rasterized, forKey: key, cost: px * px * 4)
+        // Never pin an in-progress copy's temporary ⊘ icon in memory; re-fetch once copy finishes.
+        if !Self.isBundleLikelyCopying(at: resolvedPath) {
+            let px = Int(size * 2)
+            cache.setObject(rasterized, forKey: key, cost: px * px * 4)
+        }
         return rasterized
     }
 
@@ -35,16 +38,54 @@ final class IconCache {
         if let cached = menuCache.object(forKey: key) {
             return cached
         }
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         let source: NSImage
         if let existing = cache.object(forKey: key) {
             source = existing
         } else {
-            let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
             source = NSWorkspace.shared.icon(forFile: resolvedPath)
         }
         let out = Self.rasterize(source: source, size: 16)
-        menuCache.setObject(out, forKey: key, cost: 32 * 32 * 4)
+        if !Self.isBundleLikelyCopying(at: resolvedPath) {
+            menuCache.setObject(out, forKey: key, cost: 32 * 32 * 4)
+        }
         return out
+    }
+
+    /// Detects `.app` bundles that are still being copied/extracted (Finder 1984 sentinel date,
+    /// missing Contents/WrappedBundle, missing Info.plist, or missing main executable) so we never
+    /// cache macOS's transient ⊘ prohibited icon during large DMG/archive installs.
+    static func isBundleLikelyCopying(at path: String) -> Bool {
+        guard path.hasSuffix(".app") else { return false }
+        let fm = FileManager.default
+        let url = URL(fileURLWithPath: path)
+        if let values = try? url.resourceValues(forKeys: [.creationDateKey]),
+           let created = values.creationDate {
+            let year = Calendar(identifier: .gregorian).component(.year, from: created)
+            if year <= 1984 {
+                return true
+            }
+        }
+        let contentsURL = url.appendingPathComponent("Contents", isDirectory: true)
+        let wrappedURL = url.appendingPathComponent("WrappedBundle", isDirectory: true)
+        let hasContents = fm.fileExists(atPath: contentsURL.path)
+        let hasWrapped = fm.fileExists(atPath: wrappedURL.path)
+        if !hasContents && !hasWrapped {
+            return true
+        }
+        if hasContents {
+            let infoURL = contentsURL.appendingPathComponent("Info.plist")
+            guard fm.fileExists(atPath: infoURL.path) else { return true }
+            if let dict = NSDictionary(contentsOf: infoURL) as? [String: Any],
+               let execName = dict["CFBundleExecutable"] as? String,
+               !execName.isEmpty {
+                let execPath = contentsURL.appendingPathComponent("MacOS").appendingPathComponent(execName).path
+                if !fm.fileExists(atPath: execPath) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     static func rasterize(source: NSImage, size: CGFloat = 16) -> NSImage {
