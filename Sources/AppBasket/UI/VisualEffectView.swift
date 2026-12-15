@@ -56,6 +56,7 @@ final class WallpaperCache: ObservableObject {
 
     private var cachedKey: CacheKey?
     private var inFlightKey: CacheKey?
+    private var refreshGeneration: Int = 0
     private var lastScreen: NSScreen?
     private var pendingRefreshWorkItem: DispatchWorkItem?
     private var storeDirWatcher: DispatchSourceFileSystemObject?
@@ -65,6 +66,17 @@ final class WallpaperCache: ObservableObject {
         .useSoftwareRenderer: false,
         .cacheIntermediates: false
     ])
+
+    private typealias CGSMainConnFn = @convention(c) () -> UInt32
+    private typealias CGSCopySpacesFn = @convention(c) (UInt32) -> Unmanaged<CFArray>?
+    private static let cgsSymbols: (mainConn: CGSMainConnFn, copySpaces: CGSCopySpacesFn)? = {
+        guard let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY),
+              let f1 = dlsym(handle, "CGSMainConnectionID"),
+              let f2 = dlsym(handle, "CGSCopyManagedDisplaySpaces") else {
+            return nil
+        }
+        return (unsafeBitCast(f1, to: CGSMainConnFn.self), unsafeBitCast(f2, to: CGSCopySpacesFn.self))
+    }()
 
     private static var wallpaperStoreDirURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -127,10 +139,12 @@ final class WallpaperCache: ObservableObject {
     }
 
     private func scheduleRefresh(delay: TimeInterval) {
+        // Skip background wallpaper disk I/O & GPU blur when Window mode is active
+        guard LayoutStore.shared.config.displayMode == .fullscreen else { return }
         pendingRefreshWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, LayoutStore.shared.config.displayMode == .fullscreen else { return }
                 self.refresh(for: self.lastScreen ?? NSScreen.main ?? NSScreen.screens.first)
             }
         }
@@ -161,6 +175,8 @@ final class WallpaperCache: ObservableObject {
         }
         if inFlightKey == key { return }
         inFlightKey = key
+        refreshGeneration &+= 1
+        let gen = refreshGeneration
 
         let screenUUID = key.screenUUID
         let spaceUUID = key.activeSpaceUUID
@@ -170,28 +186,29 @@ final class WallpaperCache: ObservableObject {
             .usingColorSpace(.sRGB)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let baked: NSImage?
-            if hasIndexPlist {
-                // On macOS 14–27, NEVER fall back to stale legacy NSWorkspace.desktopImageURL
-                baked = Self.loadWallpaperFromIndexPlist(
-                    at: indexURL,
-                    screenUUID: screenUUID,
-                    activeSpaceUUID: spaceUUID,
-                    preferDarkFrame: preferDark
-                )
-            } else if let legacyURL {
-                baked = Self.decodeAndBakeWallpaper(at: legacyURL, preferDarkFrame: preferDark)
-            } else if let fillColor {
-                baked = Self.bakeColorOrGradientWallpaper([fillColor])
-            } else {
-                baked = nil
+            let baked: NSImage? = autoreleasepool {
+                if hasIndexPlist {
+                    // On macOS 14–27, NEVER fall back to stale legacy NSWorkspace.desktopImageURL
+                    return Self.loadWallpaperFromIndexPlist(
+                        at: indexURL,
+                        screenUUID: screenUUID,
+                        activeSpaceUUID: spaceUUID,
+                        preferDarkFrame: preferDark
+                    )
+                } else if let legacyURL {
+                    return Self.decodeAndBakeWallpaper(at: legacyURL, preferDarkFrame: preferDark)
+                } else if let fillColor {
+                    return Self.bakeColorOrGradientWallpaper([fillColor])
+                } else {
+                    return nil
+                }
             }
 
             DispatchQueue.main.async {
                 let cache = Self.shared
-                if cache.inFlightKey == key {
-                    cache.inFlightKey = nil
-                }
+                // Discard stale completions if a newer Space/display refresh was started in the meantime
+                guard cache.refreshGeneration == gen else { return }
+                cache.inFlightKey = nil
                 cache.cachedKey = key
                 cache.currentImage = baked
                 cache.revision &+= 1
@@ -258,18 +275,9 @@ final class WallpaperCache: ObservableObject {
     /// Queries WindowServer via `CGSCopyManagedDisplaySpaces` for the exact UUID of the active Space
     /// on the given display (so Desktop 1 and Desktop 2 never cross-contaminate).
     private static func activeSpaceUUID(forDisplayUUID displayUUID: String) -> String {
-        typealias MainConnFn = @convention(c) () -> UInt32
-        typealias CopySpacesFn = @convention(c) (UInt32) -> Unmanaged<CFArray>?
-
-        guard let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY),
-              let f1 = dlsym(handle, "CGSMainConnectionID"),
-              let f2 = dlsym(handle, "CGSCopyManagedDisplaySpaces") else {
-            return ""
-        }
-        let mainConn = unsafeBitCast(f1, to: MainConnFn.self)
-        let copySpaces = unsafeBitCast(f2, to: CopySpacesFn.self)
-        let cid = mainConn()
-        guard cid != 0, let displays = copySpaces(cid)?.takeRetainedValue() as? [[String: Any]] else {
+        guard let syms = cgsSymbols else { return "" }
+        let cid = syms.mainConn()
+        guard cid != 0, let displays = syms.copySpaces(cid)?.takeRetainedValue() as? [[String: Any]] else {
             return ""
         }
 

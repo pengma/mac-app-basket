@@ -153,8 +153,9 @@ final class DockRightClickManager {
             }
             var parentObj: AnyObject?
             if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentObj) == .success,
-               let parentObj {
-                current = (parentObj as! AXUIElement)
+               let parentObj,
+               CFGetTypeID(parentObj) == AXUIElementGetTypeID() {
+                current = unsafeBitCast(parentObj, to: AXUIElement.self)
             } else {
                 break
             }

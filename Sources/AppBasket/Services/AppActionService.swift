@@ -249,13 +249,18 @@ enum AppActionService {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
             proc.arguments = ["write", "com.apple.dock", "persistent-apps", "-array-add", dictEntry]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             try? proc.run()
             proc.waitUntilExit()
 
             let killProc = Process()
             killProc.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
             killProc.arguments = ["Dock"]
+            killProc.standardOutput = FileHandle.nullDevice
+            killProc.standardError = FileHandle.nullDevice
             try? killProc.run()
+            killProc.waitUntilExit()
         }
     }
 
@@ -467,7 +472,7 @@ enum AppActionService {
         proc.arguments = ["-e", osaScript]
         let errPipe = Pipe()
         proc.standardError = errPipe
-        proc.standardOutput = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
 
         do {
             try proc.run()

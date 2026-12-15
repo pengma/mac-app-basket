@@ -355,8 +355,11 @@ final class OverlayWindowController {
             attachContentView(to: panel, size: targetScreen.frame.size)
         }
 
+        let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
         syncPanelAppearance()
-        WallpaperCache.shared.refresh(for: targetScreen)
+        if isFullscreen {
+            WallpaperCache.shared.refresh(for: targetScreen)
+        }
 
         state.resetTransientState()
         state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
@@ -378,7 +381,7 @@ final class OverlayWindowController {
         showGeneration &+= 1
         let gen = showGeneration
 
-        // Commit the expanded outer-edge initial frame before showing the panel
+        // Commit the initial off-frame state before showing the panel
         var noAnim = Transaction()
         noAnim.disablesAnimations = true
         withTransaction(noAnim) {
@@ -387,22 +390,29 @@ final class OverlayWindowController {
         }
         panel.contentView?.layoutSubtreeIfNeeded()
 
+        // Cancel any in-flight hide() alpha animation immediately so rapid close -> reopen never fights CA
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            panel.animator().alphaValue = 0
+        }
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         isVisible = true
         onVisibilityChanged?(true)
 
-        // Synchronize the WindowServer backdrop fade-in and SwiftUI inward convergence
-        // onto the exact same frame so there is zero 1-frame flash or double-opacity flicker.
+        // Synchronize the WindowServer backdrop fade-in and SwiftUI open transition onto the same frame
+        let fadeDuration: TimeInterval = isFullscreen ? 0.15 : 0.13
+        let springResponse: Double = isFullscreen ? 0.25 : 0.22
+        let springDamping: Double = isFullscreen ? 0.88 : 0.86
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isVisible, self.showGeneration == gen, let panel = self.panel else { return }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
+                ctx.duration = fadeDuration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().alphaValue = 1.0
             }
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            withAnimation(.spring(response: springResponse, dampingFraction: springDamping)) {
                 self.state.isAppearing = true
             }
         }
@@ -467,14 +477,14 @@ final class OverlayWindowController {
 
         if isFullscreen {
             // Launchpad-style outward scatter & gentle dissolve:
-            // Set isExiting before flipping isAppearing so icons use the wider radial burst curve,
+            // Set isExiting before flipping isAppearing so active-page icons use the wider radial burst curve,
             // and delay the panel's alpha drop slightly so the outward expansion stays clearly visible.
             state.isExiting = true
-            withAnimation(.timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.30)) {
+            withAnimation(.timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.28)) {
                 state.isAppearing = false
             }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.32
+                ctx.duration = 0.30
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0.0, 0.85, 1.0)
                 panel.animator().alphaValue = 0
             }, completionHandler: { [weak self] in
@@ -487,12 +497,12 @@ final class OverlayWindowController {
             })
         } else {
             state.isExiting = false
-            withAnimation(.easeIn(duration: 0.15)) {
+            withAnimation(.timingCurve(0.25, 0.0, 0.45, 1.0, duration: 0.14)) {
                 state.isAppearing = false
             }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.16
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                ctx.duration = 0.15
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().alphaValue = 0
             }, completionHandler: { [weak self] in
                 Task { @MainActor in

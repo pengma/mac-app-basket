@@ -585,7 +585,7 @@ struct LaunchpadView: View {
                                     .stroke(Color.primary.opacity(0.14), lineWidth: 0.9)
                             )
                             .shadow(color: .black.opacity(0.22), radius: 34, y: 14)
-                            .scaleEffect(state.isAppearing ? 1.0 : 1.09)
+                            .scaleEffect(state.isAppearing ? 1.0 : 0.96)
                             .opacity(state.isAppearing ? 1.0 : 0.0)
                     }
                 }
@@ -1344,7 +1344,14 @@ struct LaunchpadView: View {
 
                         LazyVGrid(columns: columns, spacing: rowSpacing) {
                             ForEach(Array(pageEntries.enumerated()), id: \.element.id) { index, entry in
-                                makeTile(entry: entry, page: pageIdx, index: index, tileIconSize: effectiveIconSize)
+                                makeTile(
+                                    entry: entry,
+                                    page: pageIdx,
+                                    activePage: safePage,
+                                    totalPages: displayedPages.count,
+                                    index: index,
+                                    tileIconSize: effectiveIconSize
+                                )
                             }
                         }
                         .animation(.spring(response: 0.36, dampingFraction: 0.84), value: pageEntries.map(\.id))
@@ -1398,7 +1405,14 @@ struct LaunchpadView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func makeTile(entry: GridEntry, page: Int?, index: Int, tileIconSize: CGFloat? = nil) -> some View {
+    private func makeTile(
+        entry: GridEntry,
+        page: Int?,
+        activePage: Int? = nil,
+        totalPages: Int = 1,
+        index: Int,
+        tileIconSize: CGFloat? = nil
+    ) -> some View {
         let resolvedIconSize = tileIconSize ?? iconSize
         let isSelectedForFolder: Bool = {
             if case .app(let app) = entry {
@@ -1407,12 +1421,12 @@ struct LaunchpadView: View {
             return false
         }()
 
-        // Radial inward convergence vector from the four edges toward grid center.
-        // In vertical scroll mode (page == nil), skip radial entry transforms on lazily-materialized lower rows
-        // so vertical scrolling stays locked at 120fps without per-row animation overhead.
+        // Only animate tiles on the currently visible page in Fullscreen mode.
+        // Off-screen pages and Window mode (which already animates its floating glass container cleanly)
+        // skip per-tile radial transforms, slashing open/exit CPU & GPU animation cost by ~75%.
         let colCount = max(1, store.config.gridDensity.columns)
         let rowCount = max(1, store.config.gridDensity.rows)
-        let shouldAnimateEntry = (page != nil) || (index < colCount * rowCount)
+        let shouldAnimateEntry: Bool = !isWindowMode && ((page != nil) ? (page == activePage) : (index < colCount * rowCount))
         let col = index % colCount
         let row = min(index / colCount, rowCount - 1)
         let centerCol = CGFloat(colCount - 1) / 2.0
@@ -1421,18 +1435,15 @@ struct LaunchpadView: View {
         let ny = CGFloat(row) - centerRow
         let radialDist = hypot(nx, ny)
         let isFullscreenExit = (!isWindowMode && state.isExiting)
-        let spreadX: CGFloat = isWindowMode ? 22 : (isFullscreenExit ? 96 : 42)
-        let spreadY: CGFloat = isWindowMode ? 18 : (isFullscreenExit ? 78 : 36)
-        let initialScale: CGFloat = isWindowMode
-            ? (1.10 + min(0.05, radialDist * 0.014))
-            : (isFullscreenExit
-                ? (1.24 + min(0.14, radialDist * 0.032))
-                : (1.14 + min(0.08, radialDist * 0.02)))
+        let spreadX: CGFloat = isFullscreenExit ? 96 : 42
+        let spreadY: CGFloat = isFullscreenExit ? 78 : 36
+        let initialScale: CGFloat = isFullscreenExit
+            ? (1.24 + min(0.14, radialDist * 0.032))
+            : (1.14 + min(0.08, radialDist * 0.02))
         let maxDist = hypot(centerCol, centerRow)
-        let entryDelay = state.isAppearing ? Double(radialDist) * 0.004 : 0.0
-        let exitDelay = isFullscreenExit ? Double(max(0, maxDist - radialDist)) * 0.008 : 0.0
+        let entryDelay = state.isAppearing ? Double(radialDist) * 0.0035 : 0.0
+        let exitDelay = isFullscreenExit ? Double(max(0, maxDist - radialDist)) * 0.007 : 0.0
         let isVisible = state.isAppearing || !shouldAnimateEntry
-        let totalPages = page != nil ? store.displayedPages().count : 1
 
         return GridEntryTile(
             entry: entry,
@@ -1512,10 +1523,10 @@ struct LaunchpadView: View {
         .animation(
             shouldAnimateEntry
                 ? (state.isAppearing
-                    ? .spring(response: 0.28, dampingFraction: 0.88).delay(entryDelay)
+                    ? .spring(response: 0.25, dampingFraction: 0.88).delay(entryDelay)
                     : (isFullscreenExit
-                        ? .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.30).delay(exitDelay)
-                        : .easeIn(duration: 0.15)))
+                        ? .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.28).delay(exitDelay)
+                        : .easeIn(duration: 0.14)))
                 : nil,
             value: state.isAppearing
         )

@@ -7,22 +7,24 @@ final class IconCache {
 
     private init() {
         cache.countLimit = 180
-        cache.totalCostLimit = 24 * 1024 * 1024 // 24 MB cap for 2x grid icons
+        cache.totalCostLimit = 18 * 1024 * 1024 // 18 MB cap for 2x grid icons
         menuCache.countLimit = 220
         menuCache.totalCostLimit = 2 * 1024 * 1024 // 2 MB cap for 16pt menu icons
     }
 
-    func icon(for path: String, size: CGFloat = 128) -> NSImage {
+    func icon(for path: String, size: CGFloat = 108) -> NSImage {
         let key = path as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
         // Resolve symlinks (e.g. macOS Cryptex Safari.app) so macOS does not draw an alias arrow badge
         let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        let raw = NSWorkspace.shared.icon(forFile: resolvedPath)
-        // Pre-rasterize into a single 2x Retina bitmap (256x256px) so SwiftUI & CoreAnimation never
-        // re-decode multi-representation 1024x1024 .icns bundles during 120Hz paging or hover.
-        let rasterized = Self.rasterize(source: raw, size: size)
+        // Pre-rasterize into a single 2x Retina bitmap (216x216px) inside autoreleasepool so SwiftUI &
+        // CoreAnimation never re-decode multi-representation 1024x1024 .icns bundles or retain temp buffers.
+        let rasterized: NSImage = autoreleasepool {
+            let raw = NSWorkspace.shared.icon(forFile: resolvedPath)
+            return Self.rasterize(source: raw, size: size)
+        }
         // Never pin an in-progress copy's temporary ⊘ icon in memory; re-fetch once copy finishes.
         if !Self.isBundleLikelyCopying(at: resolvedPath) {
             let px = Int(size * 2)

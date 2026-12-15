@@ -117,8 +117,34 @@ final class TrackpadGestureManager {
         }
     }
 
-    var onPinchIn: (() -> Void)?
-    var onPinchOut: (() -> Void)?
+    private var _onPinchIn: (() -> Void)?
+    private var _onPinchOut: (() -> Void)?
+
+    var onPinchIn: (() -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onPinchIn
+        }
+        set {
+            lock.lock()
+            _onPinchIn = newValue
+            lock.unlock()
+        }
+    }
+
+    var onPinchOut: (() -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onPinchOut
+        }
+        set {
+            lock.lock()
+            _onPinchOut = newValue
+            lock.unlock()
+        }
+    }
 
     private var _isOverlayVisible: Bool = false
 
@@ -398,8 +424,8 @@ final class TrackpadGestureManager {
     func shutdown() {
         lock.lock()
         _isShuttingDown = true
-        onPinchIn = nil
-        onPinchOut = nil
+        _onPinchIn = nil
+        _onPinchOut = nil
         _isOverlayVisible = false
         isTrackingMatchingPinch = false
         suppressSystemGestureUntil = 0
@@ -550,7 +576,7 @@ final class TrackpadGestureManager {
             return
         }
 
-        if now - lastTriggerTime < 0.38 {
+        if now - lastTriggerTime < 0.28 {
             lock.unlock()
             return
         }
@@ -558,15 +584,15 @@ final class TrackpadGestureManager {
         let clampedSens = Float(min(max(sens, 0.2), 1.0))
         let shrinkThresholdRatio: Float = 0.68 + clampedSens * 0.17
         let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.085 : 0.095
-        let minShrinkDelta: Float = 0.016
+        let minShrinkDelta: Float = 0.015
         let isPinchIn = (
             maxSpread > minStartSpread
             && avgSpread < maxSpread * shrinkThresholdRatio
             && (maxSpread - avgSpread) > minShrinkDelta
         )
 
-        let expandThresholdRatio: Float = 1.46 - clampedSens * 0.24
-        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.024 : 0.028
+        let expandThresholdRatio: Float = 1.42 - clampedSens * 0.24
+        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.022 : 0.025
         let isPinchOut = (
             minSpread < 0.28
             && avgSpread > minSpread * expandThresholdRatio
@@ -578,19 +604,19 @@ final class TrackpadGestureManager {
             gestureTriggeredInCurrentTouch = true
             isTrackingMatchingPinch = true
             lastTriggerTime = now
-            suppressSystemGestureUntil = now + 1.15
-            callback = onPinchOut
+            suppressSystemGestureUntil = now + 1.10
+            callback = _onPinchOut
         } else if isPinchIn {
             gestureTriggeredInCurrentTouch = true
             isTrackingMatchingPinch = true
             lastTriggerTime = now
-            suppressSystemGestureUntil = now + 1.15
-            callback = onPinchIn
+            suppressSystemGestureUntil = now + 1.10
+            callback = _onPinchIn
         }
         lock.unlock()
 
         if let callback {
-            DispatchQueue.main.async {
+            DispatchQueue.main.async(qos: .userInteractive) {
                 callback()
             }
         }

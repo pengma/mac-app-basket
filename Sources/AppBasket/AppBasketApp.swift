@@ -48,9 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
                 proc.arguments = ["-f", bundlePath]
-                proc.standardOutput = Pipe()
-                proc.standardError = Pipe()
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
                 try? proc.run()
+                proc.waitUntilExit()
             }
         }
 
@@ -156,20 +157,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             // Wait briefly (up to 180ms) for the blurred wallpaper to finish baking before showing
             // the very first fullscreen frame so there is zero fallback-to-wallpaper flash.
             var didShow = false
-            let showOnce = {
+            let showOnce: @MainActor () -> Void = {
                 guard !didShow else { return }
                 didShow = true
                 OverlayWindowController.shared.show()
             }
             if store.config.displayMode == .fullscreen {
                 WallpaperCache.shared.prewarm(onReady: showOnce)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: showOnce)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    showOnce()
+                }
             } else {
-                WallpaperCache.shared.prewarm()
-                DispatchQueue.main.async(execute: showOnce)
+                DispatchQueue.main.async {
+                    showOnce()
+                }
             }
         } else {
-            WallpaperCache.shared.prewarm()
+            if store.config.displayMode == .fullscreen {
+                WallpaperCache.shared.prewarm()
+            }
             // Pre-build the hidden panel after login so the first user click/pinch responds immediately
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 OverlayWindowController.shared.prewarmIfNeeded()
