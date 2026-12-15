@@ -2436,91 +2436,86 @@ private struct GridEntryTile: View {
 
     @ViewBuilder
     private var tileBody: some View {
-        let base = VStack(spacing: isWindowMode ? 5 : 4) {
-            ZStack {
-                Group {
-                    switch entry {
-                    case .app(let app):
-                        Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: iconSize, height: iconSize)
-                            .shadow(color: .black.opacity(isWindowMode ? 0.14 : 0.28), radius: isWindowMode ? 5 : 8, y: isWindowMode ? 2 : 4)
-                    case .folder(let folder):
-                        FolderPreviewIcon(folder: folder, size: iconSize, isWindowMode: isWindowMode)
-                    }
-                }
-                .scaleEffect(visual.isHovering && !isJiggleMode ? 1.05 : 1.0)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(isSelectedForFolder ? Color.accentColor : Color.clear, lineWidth: 2.5)
-                        .padding(-4)
-                )
-                .animation(.easeOut(duration: 0.14), value: visual.isHovering)
+        // Restrict click, hover, drag & context-menu hit-testing strictly to the visible icon squircle
+        // (~86% of iconSize matches macOS .icns squircle bounds), so clicking beside an app icon never launches it.
+        let hitSide = iconSize * 0.86
+        let hitInset = (iconSize - hitSide) * 0.5
+        let hitShape = RoundedRectangle(cornerRadius: hitSide * 0.225, style: .continuous).inset(by: hitInset)
 
-                // Top-left uninstall X badge in jiggle mode (matches macOS Launchpad / LaunchOS)
-                if isJiggleMode && canUninstall, case .app(let app) = entry {
-                    VStack {
-                        HStack {
-                            Button {
-                                onRequestUninstall(app)
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.white.opacity(0.92))
-                                        .frame(width: 24, height: 24)
-                                        .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .foregroundColor(.black.opacity(0.78))
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .offset(x: -6, y: -6)
-                            Spacer()
-                        }
-                        Spacer()
-                    }
-                    .frame(width: iconSize, height: iconSize)
-                    .transition(.scale.combined(with: .opacity))
-                }
-
-                // Top-right selection checkmark badge in jiggle mode (for multi-select folder merging)
-                if isJiggleMode && isSelectedForFolder, case .app = entry {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            ZStack {
-                                Circle()
-                                    .fill(Color.accentColor)
-                                    .frame(width: 22, height: 22)
-                                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundColor(.white)
-                            }
-                            .offset(x: 6, y: -6)
-                        }
-                        Spacer()
-                    }
-                    .frame(width: iconSize, height: iconSize)
-                    .transition(.scale.combined(with: .opacity))
+        let iconCore = ZStack {
+            Group {
+                switch entry {
+                case .app(let app):
+                    Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: iconSize, height: iconSize)
+                        .shadow(color: .black.opacity(isWindowMode ? 0.14 : 0.28), radius: isWindowMode ? 5 : 8, y: isWindowMode ? 2 : 4)
+                case .folder(let folder):
+                    FolderPreviewIcon(folder: folder, size: iconSize, isWindowMode: isWindowMode)
                 }
             }
-            .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
+            .scaleEffect(visual.isHovering && !isJiggleMode ? 1.05 : 1.0)
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(isSelectedForFolder ? Color.accentColor : Color.clear, lineWidth: 2.5)
+                    .padding(-4)
+            )
+            .animation(.easeOut(duration: 0.14), value: visual.isHovering)
 
-            Text(store.displayName(for: entry))
-                .font(.system(size: isWindowMode ? 12.5 : 13.5, weight: isWindowMode ? .regular : .medium))
-                .foregroundColor(isWindowMode ? .primary : .white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
-                .frame(maxWidth: isWindowMode ? 116 : 144)
+            // Top-left uninstall X badge in jiggle mode (matches macOS Launchpad / LaunchOS)
+            if isJiggleMode && canUninstall, case .app(let app) = entry {
+                VStack {
+                    HStack {
+                        Button {
+                            onRequestUninstall(app)
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.white.opacity(0.92))
+                                    .frame(width: 24, height: 24)
+                                    .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(.black.opacity(0.78))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: -6, y: -6)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .frame(width: iconSize, height: iconSize)
+                .transition(.scale.combined(with: .opacity))
+            }
+
+            // Top-right selection checkmark badge in jiggle mode (for multi-select folder merging)
+            if isJiggleMode && isSelectedForFolder, case .app = entry {
+                VStack {
+                    HStack {
+                        Spacer()
+                        ZStack {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 22, height: 22)
+                                .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        .offset(x: 6, y: -6)
+                    }
+                    Spacer()
+                }
+                .frame(width: iconSize, height: iconSize)
+                .transition(.scale.combined(with: .opacity))
+            }
         }
-        .padding(.vertical, isWindowMode ? 4 : 3)
-        .padding(.horizontal, isWindowMode ? 2 : 4)
-        .contentShape(Rectangle())
+        .frame(width: iconSize, height: iconSize)
+        .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
+        .contentShape(hitShape)
         .onHover { hovering in
             visual.isHovering = hovering
             if hovering, let dragState, dragState.isDragging, !dragState.isSettlingDrop, NSEvent.pressedMouseButtons == 0 {
@@ -2531,37 +2526,50 @@ private struct GridEntryTile: View {
             contextMenuContent
         }
 
-        if let dragState, let onBeginCustomDrag {
-            base
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                        .onChanged { value in
-                            interaction.handleChanged(
-                                translation: value.translation,
-                                dragState: dragState,
-                                pagerDragController: pagerDragController,
-                                pageCount: pageCount,
-                                onBeginCustomDrag: onBeginCustomDrag
-                            )
-                        }
-                        .onEnded { value in
-                            interaction.handleEnded(
-                                translation: value.translation,
-                                predictedEndTranslation: value.predictedEndTranslation,
-                                pagerDragController: pagerDragController,
-                                onTap: onTap
-                            )
-                        }
-                )
-                .onDisappear {
-                    interaction.reset()
-                }
-        } else {
-            base
-                .onTapGesture {
-                    onTap()
-                }
+        VStack(spacing: isWindowMode ? 5 : 4) {
+            if let dragState, let onBeginCustomDrag {
+                iconCore
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { value in
+                                interaction.handleChanged(
+                                    translation: value.translation,
+                                    dragState: dragState,
+                                    pagerDragController: pagerDragController,
+                                    pageCount: pageCount,
+                                    onBeginCustomDrag: onBeginCustomDrag
+                                )
+                            }
+                            .onEnded { value in
+                                interaction.handleEnded(
+                                    translation: value.translation,
+                                    predictedEndTranslation: value.predictedEndTranslation,
+                                    pagerDragController: pagerDragController,
+                                    onTap: onTap
+                                )
+                            }
+                    )
+                    .onDisappear {
+                        interaction.reset()
+                    }
+            } else {
+                iconCore
+                    .onTapGesture {
+                        onTap()
+                    }
+            }
+
+            Text(store.displayName(for: entry))
+                .font(.system(size: isWindowMode ? 12.5 : 13.5, weight: isWindowMode ? .regular : .medium))
+                .foregroundColor(isWindowMode ? .primary : .white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .shadow(color: isWindowMode ? .clear : .black.opacity(0.65), radius: 3, y: 1)
+                .frame(maxWidth: isWindowMode ? 116 : 144)
+                .allowsHitTesting(false)
         }
+        .padding(.vertical, isWindowMode ? 4 : 3)
+        .padding(.horizontal, isWindowMode ? 2 : 4)
     }
 
     @ViewBuilder
@@ -2995,6 +3003,10 @@ private struct FolderAppTile: View {
 
     var body: some View {
         let tileIconSize: CGFloat = isWindowMode ? 68 : 78
+        let hitSide = tileIconSize * 0.86
+        let hitInset = (tileIconSize - hitSide) * 0.5
+        let hitShape = RoundedRectangle(cornerRadius: hitSide * 0.225, style: .continuous).inset(by: hitInset)
+
         VStack(spacing: isWindowMode ? 7 : 8) {
             ZStack(alignment: .topLeading) {
                 Image(nsImage: IconCache.shared.icon(for: app.bundlePath))
@@ -3025,34 +3037,105 @@ private struct FolderAppTile: View {
                     .transition(.scale.combined(with: .opacity))
                 }
             }
+            .frame(width: tileIconSize, height: tileIconSize)
             .modifier(JiggleModifier(isActive: isJiggleMode, phase: jigglePhase))
+            .contentShape(hitShape)
+            .onHover { hovering in
+                visual.isHovering = hovering
+                if hovering, dragState.isDragging, NSEvent.pressedMouseButtons == 0 {
+                    dragState.endDrag()
+                }
+            }
+            .onTapGesture {
+                dragState.endDrag()
+                if !isJiggleMode {
+                    onLaunchApp(app)
+                }
+            }
+            .onDrag {
+                dragState.beginFolderAppDrag(app, folderID: folder.id)
+                return NSItemProvider(object: "app:\(app.bundlePath)" as NSString)
+            }
+            .contextMenu {
+                Button(L10n.open) { onLaunchApp(app) }
+                Button(L10n.showInFinder) {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.bundlePath)])
+                    onClose()
+                    onDismissOverlay()
+                }
+                Button(L10n.addToDock) {
+                    AppActionService.addToDock(app)
+                }
+                .disabled(AppActionService.isInDock(app))
+
+                Divider()
+
+                Menu(L10n.moveTo) {
+                    Button(L10n.removeFromFolder) {
+                        store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: currentPage)
+                        if folder.apps.count <= 2 {
+                            onClose()
+                        }
+                    }
+                    Divider()
+                    ForEach(0..<store.pages.count, id: \.self) { pageIdx in
+                        Button(L10n.pageTitle(pageIdx + 1)) {
+                            store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: pageIdx)
+                            if folder.apps.count <= 2 {
+                                onClose()
+                            }
+                        }
+                    }
+                    let otherFolders = store.allFolders().filter { $0.id != folder.id }
+                    if !otherFolders.isEmpty {
+                        Divider()
+                        ForEach(otherFolders) { target in
+                            Button(target.name) {
+                                store.moveApp(app, toFolder: target.id)
+                                if folder.apps.count <= 2 {
+                                    onClose()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button(L10n.hide) {
+                    store.hideApp(app)
+                    if folder.apps.count <= 2 {
+                        onClose()
+                    }
+                }
+
+                Divider()
+
+                Button(L10n.getInfo) {
+                    AppActionService.showGetInfo(app)
+                    onClose()
+                    onDismissOverlay()
+                }
+                Button(L10n.rename) {
+                    onRequestRename(app)
+                }
+
+                Divider()
+
+                Button(L10n.uninstall, role: .destructive) {
+                    onRequestUninstall(app)
+                }
+                .disabled(!AppActionService.isUninstallable(app))
+            }
 
             Text(store.displayName(for: app))
-                .font(.system(size: isWindowMode ? 12.5 : 13))
+                .font(.system(size: isWindowMode ? 12 : 13, weight: .medium))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: isWindowMode ? 102 : 112)
+                .frame(maxWidth: isWindowMode ? 96 : 106)
+                .allowsHitTesting(false)
         }
         .padding(isWindowMode ? 4 : 6)
-        .contentShape(Rectangle())
         .modifier(TileDragAppearanceModifier(entryID: "app:\(app.bundlePath)", dragState: dragState))
-        .onHover { hovering in
-            visual.isHovering = hovering
-            if hovering, dragState.isDragging, NSEvent.pressedMouseButtons == 0 {
-                dragState.endDrag()
-            }
-        }
-        .onTapGesture {
-            dragState.endDrag()
-            if !isJiggleMode {
-                onLaunchApp(app)
-            }
-        }
-        .onDrag {
-            dragState.beginFolderAppDrag(app, folderID: folder.id)
-            return NSItemProvider(object: "app:\(app.bundlePath)" as NSString)
-        }
         .onDrop(
             of: [.text],
             delegate: FolderInnerDropDelegate(
@@ -3062,75 +3145,6 @@ private struct FolderAppTile: View {
                 store: store
             )
         )
-        .contextMenu {
-            Button(L10n.open) { onLaunchApp(app) }
-            Button(L10n.showInFinder) {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.bundlePath)])
-                onClose()
-                onDismissOverlay()
-            }
-            Button(L10n.addToDock) {
-                AppActionService.addToDock(app)
-            }
-            .disabled(AppActionService.isInDock(app))
-
-            Divider()
-
-            Menu(L10n.moveTo) {
-                Button(L10n.removeFromFolder) {
-                    store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: currentPage)
-                    if folder.apps.count <= 2 {
-                        onClose()
-                    }
-                }
-                Divider()
-                ForEach(0..<store.pages.count, id: \.self) { pageIdx in
-                    Button(L10n.pageTitle(pageIdx + 1)) {
-                        store.removeAppFromFolder(app: app, folderID: folder.id, preferredPage: pageIdx)
-                        if folder.apps.count <= 2 {
-                            onClose()
-                        }
-                    }
-                }
-                let otherFolders = store.allFolders().filter { $0.id != folder.id }
-                if !otherFolders.isEmpty {
-                    Divider()
-                    ForEach(otherFolders) { target in
-                        Button(target.name) {
-                            store.moveApp(app, toFolder: target.id)
-                            if folder.apps.count <= 2 {
-                                onClose()
-                            }
-                        }
-                    }
-                }
-            }
-
-            Button(L10n.hide) {
-                store.hideApp(app)
-                if folder.apps.count <= 2 {
-                    onClose()
-                }
-            }
-
-            Divider()
-
-            Button(L10n.getInfo) {
-                AppActionService.showGetInfo(app)
-                onClose()
-                onDismissOverlay()
-            }
-            Button(L10n.rename) {
-                onRequestRename(app)
-            }
-
-            Divider()
-
-            Button(L10n.uninstall, role: .destructive) {
-                onRequestUninstall(app)
-            }
-            .disabled(!AppActionService.isUninstallable(app))
-        }
     }
 }
 

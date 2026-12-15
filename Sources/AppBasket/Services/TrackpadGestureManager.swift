@@ -450,19 +450,21 @@ final class TrackpadGestureManager {
 
     /// Ultra-low-power fast path for 0–2 finger frames (normal cursor/scroll use).
     fileprivate func handleLowFingerFrame(count: Int) {
-        guard count < 2 else { return }
-        // Lock only if a prior multi-finger gesture actually dirtied state
         lock.lock()
-        if needsReset || isTrackingMatchingPinch {
-            if gestureTriggeredInCurrentTouch {
-                let now = ProcessInfo.processInfo.systemUptime
-                suppressSystemGestureUntil = max(suppressSystemGestureUntil, now + 0.45)
+        if needsReset || isTrackingMatchingPinch || gestureTriggeredInCurrentTouch {
+            let now = ProcessInfo.processInfo.systemUptime
+            let shouldReset = (count < 2) || (now - lastMatchingFrameTime > 0.16)
+            if shouldReset {
+                if gestureTriggeredInCurrentTouch {
+                    suppressSystemGestureUntil = max(suppressSystemGestureUntil, now + 0.40)
+                }
+                maxSpread = 0
+                minSpread = 999
+                gestureTriggeredInCurrentTouch = false
+                needsReset = false
+                isTrackingMatchingPinch = false
+                lastMatchingFrameTime = 0
             }
-            maxSpread = 0
-            minSpread = 999
-            gestureTriggeredInCurrentTouch = false
-            needsReset = false
-            isTrackingMatchingPinch = false
         }
         lock.unlock()
     }
@@ -521,10 +523,12 @@ final class TrackpadGestureManager {
         }
 
         if !matchesFingerCount {
-            // Keep maxSpread/minSpread alive across brief 1-frame finger dips (< 220ms)
-            // so a lightly-lifting pinky/thumb mid-pinch doesn't abort the gesture.
-            if !gestureTriggeredInCurrentTouch && (now - lastMatchingFrameTime > 0.22) {
+            // Keep maxSpread/minSpread alive across brief 1-frame finger dips (< 160ms),
+            // then reset cleanly (including gestureTriggeredInCurrentTouch) so lingering 2-3 fingers
+            // never block the next 4-finger gesture.
+            if now - lastMatchingFrameTime > 0.16 {
                 isTrackingMatchingPinch = false
+                gestureTriggeredInCurrentTouch = false
                 maxSpread = 0
                 minSpread = 999
             }
@@ -565,7 +569,7 @@ final class TrackpadGestureManager {
             if overlayVisible || gestureTriggeredInCurrentTouch {
                 isTrackingMatchingPinch = true
             } else {
-                let clearlyExpanding = (minSpread < 0.28 && avgSpread > minSpread * 1.18 && (avgSpread - minSpread) > 0.022)
+                let clearlyExpanding = (minSpread < 0.42 && avgSpread > minSpread * 1.18 && (avgSpread - minSpread) > 0.022)
                 isTrackingMatchingPinch = !clearlyExpanding
             }
         }
@@ -576,25 +580,25 @@ final class TrackpadGestureManager {
             return
         }
 
-        if now - lastTriggerTime < 0.28 {
+        if now - lastTriggerTime < 0.24 {
             lock.unlock()
             return
         }
 
         let clampedSens = Float(min(max(sens, 0.2), 1.0))
-        let shrinkThresholdRatio: Float = 0.68 + clampedSens * 0.17
-        let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.085 : 0.095
-        let minShrinkDelta: Float = 0.015
+        let shrinkThresholdRatio: Float = 0.72 + clampedSens * 0.16
+        let minStartSpread: Float = (mode == .threeFingerPinch) ? 0.070 : 0.075
+        let minShrinkDelta: Float = 0.012
         let isPinchIn = (
             maxSpread > minStartSpread
             && avgSpread < maxSpread * shrinkThresholdRatio
             && (maxSpread - avgSpread) > minShrinkDelta
         )
 
-        let expandThresholdRatio: Float = 1.42 - clampedSens * 0.24
-        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.022 : 0.025
+        let expandThresholdRatio: Float = 1.34 - clampedSens * 0.20
+        let minExpandDelta: Float = (mode == .threeFingerPinch) ? 0.016 : 0.018
         let isPinchOut = (
-            minSpread < 0.28
+            minSpread < 0.42
             && avgSpread > minSpread * expandThresholdRatio
             && (avgSpread - minSpread) > minExpandDelta
         )
@@ -606,7 +610,9 @@ final class TrackpadGestureManager {
             lastTriggerTime = now
             suppressSystemGestureUntil = now + 1.10
             callback = _onPinchOut
-        } else if isPinchIn {
+        } else if isPinchIn && !overlayVisible {
+            // Only trigger pinch-in when overlay is hidden; otherwise gathering 4 fingers before
+            // spreading them out to exit Fullscreen would falsely consume the touch and block pinch-out!
             gestureTriggeredInCurrentTouch = true
             isTrackingMatchingPinch = true
             lastTriggerTime = now
