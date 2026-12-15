@@ -786,9 +786,15 @@ struct LaunchpadView: View {
             }
             .padding(.top, 42)
             .padding(.bottom, 18)
-            .offset(y: state.isAppearing ? 0 : -16)
-            .scaleEffect(state.isAppearing ? 1.0 : 1.04)
+            .offset(y: state.isAppearing ? 0 : (state.isExiting ? -34 : -16))
+            .scaleEffect(state.isAppearing ? 1.0 : (state.isExiting ? 1.10 : 1.04))
             .opacity(state.isAppearing ? 1.0 : 0.0)
+            .animation(
+                state.isAppearing
+                    ? .spring(response: 0.26, dampingFraction: 0.88)
+                    : .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.26),
+                value: state.isAppearing
+            )
             .zIndex(20)
 
             if !state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -802,8 +808,14 @@ struct LaunchpadView: View {
                 pageIndicator(pageCount: displayedPages.count, activePage: safePage)
                     .padding(.top, 6)
                     .padding(.bottom, 28)
-                    .offset(y: state.isAppearing ? 0 : 24)
+                    .offset(y: state.isAppearing ? 0 : (state.isExiting ? 34 : 24))
                     .opacity(state.isAppearing ? 1.0 : 0.0)
+                    .animation(
+                        state.isAppearing
+                            ? .spring(response: 0.26, dampingFraction: 0.88)
+                            : .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.24),
+                        value: state.isAppearing
+                    )
             } else {
                 Spacer().frame(height: 24)
             }
@@ -1408,12 +1420,17 @@ struct LaunchpadView: View {
         let nx = CGFloat(col) - centerCol
         let ny = CGFloat(row) - centerRow
         let radialDist = hypot(nx, ny)
-        let spreadX: CGFloat = isWindowMode ? 22 : 42
-        let spreadY: CGFloat = isWindowMode ? 18 : 36
+        let isFullscreenExit = (!isWindowMode && state.isExiting)
+        let spreadX: CGFloat = isWindowMode ? 22 : (isFullscreenExit ? 96 : 42)
+        let spreadY: CGFloat = isWindowMode ? 18 : (isFullscreenExit ? 78 : 36)
         let initialScale: CGFloat = isWindowMode
             ? (1.10 + min(0.05, radialDist * 0.014))
-            : (1.14 + min(0.08, radialDist * 0.02))
+            : (isFullscreenExit
+                ? (1.24 + min(0.14, radialDist * 0.032))
+                : (1.14 + min(0.08, radialDist * 0.02)))
+        let maxDist = hypot(centerCol, centerRow)
         let entryDelay = state.isAppearing ? Double(radialDist) * 0.004 : 0.0
+        let exitDelay = isFullscreenExit ? Double(max(0, maxDist - radialDist)) * 0.008 : 0.0
         let isVisible = state.isAppearing || !shouldAnimateEntry
         let totalPages = page != nil ? store.displayedPages().count : 1
 
@@ -1496,7 +1513,9 @@ struct LaunchpadView: View {
             shouldAnimateEntry
                 ? (state.isAppearing
                     ? .spring(response: 0.28, dampingFraction: 0.88).delay(entryDelay)
-                    : .easeIn(duration: 0.14))
+                    : (isFullscreenExit
+                        ? .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.30).delay(exitDelay)
+                        : .easeIn(duration: 0.15)))
                 : nil,
             value: state.isAppearing
         )

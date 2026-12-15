@@ -22,6 +22,7 @@ final class OverlayState: ObservableObject {
     @Published var openFolderID: UUID? = nil
     @Published var autoFocusFolderTitle: Bool = false
     @Published var isAppearing: Bool = false
+    @Published var isExiting: Bool = false
     @Published var isJiggleMode: Bool = false
     @Published var selectedAppPathsForFolder: [String] = []
     @Published var creatingFolderApps: [AppItem]? = nil
@@ -381,6 +382,7 @@ final class OverlayWindowController {
         var noAnim = Transaction()
         noAnim.disablesAnimations = true
         withTransaction(noAnim) {
+            state.isExiting = false
             state.isAppearing = false
         }
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -435,6 +437,7 @@ final class OverlayWindowController {
         withTransaction(noAnim) {
             LayoutStore.shared.config.displayMode = mode
             syncPanelAppearance()
+            state.isExiting = false
             state.isAppearing = false
         }
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -457,22 +460,49 @@ final class OverlayWindowController {
         }
         stopScreenshotMonitorTimer()
         showGeneration &+= 1
+        let gen = showGeneration
+        let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
         isVisible = false
         onVisibilityChanged?(false)
-        withAnimation(.easeIn(duration: 0.14)) {
-            state.isAppearing = false
-        }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.15
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, !self.isVisible else { return }
-                self.panel?.orderOut(nil)
-                self.state.resetTransientState()
+
+        if isFullscreen {
+            // Launchpad-style outward scatter & gentle dissolve:
+            // Set isExiting before flipping isAppearing so icons use the wider radial burst curve,
+            // and delay the panel's alpha drop slightly so the outward expansion stays clearly visible.
+            state.isExiting = true
+            withAnimation(.timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.30)) {
+                state.isAppearing = false
             }
-        })
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.32
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0.0, 0.85, 1.0)
+                panel.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, !self.isVisible, self.showGeneration == gen else { return }
+                    self.panel?.orderOut(nil)
+                    self.state.isExiting = false
+                    self.state.resetTransientState()
+                }
+            })
+        } else {
+            state.isExiting = false
+            withAnimation(.easeIn(duration: 0.15)) {
+                state.isAppearing = false
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                panel.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, !self.isVisible, self.showGeneration == gen else { return }
+                    self.panel?.orderOut(nil)
+                    self.state.isExiting = false
+                    self.state.resetTransientState()
+                }
+            })
+        }
     }
 
     /// Restores key focus to the overlay panel after a floating modal window (e.g. Settings) closes.
@@ -488,6 +518,7 @@ final class OverlayWindowController {
         }
         stopScreenshotMonitorTimer()
         isVisible = false
+        state.isExiting = false
         state.isAppearing = false
         panel?.orderOut(nil)
         panel?.contentView = nil
