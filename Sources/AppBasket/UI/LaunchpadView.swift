@@ -490,6 +490,12 @@ private final class RenameDialogState: ObservableObject {
     @Published var text: String = ""
 }
 
+@MainActor
+private final class LaunchpadFocusState: ObservableObject {
+    @Published var isSearchFocused: Bool = false
+    @Published var isModalTextFocused: Bool = false
+}
+
 struct LaunchpadView: View {
     @ObservedObject var store: LayoutStore
     @ObservedObject var state: OverlayState
@@ -505,8 +511,7 @@ struct LaunchpadView: View {
     private let dragState = LaunchpadDragState.shared
     private let pagerDragController = NativePagedDragController()
     @StateObject private var renameState = RenameDialogState()
-    @FocusState private var isSearchFocused: Bool
-    @FocusState private var isModalTextFocused: Bool
+    @StateObject private var focusState = LaunchpadFocusState()
 
     private var isWindowMode: Bool {
         store.config.displayMode == .window
@@ -694,16 +699,22 @@ struct LaunchpadView: View {
         }
         .onChange(of: state.isAppearing) { _, appearing in
             if appearing {
-                // Focus search field right after the panel begins fading in so AppKit's field editor
-                // never flashes a light backing frame at the top on first cold launch.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
                     if state.isAppearing && !hasActiveModal {
-                        isSearchFocused = true
+                        focusState.isSearchFocused = true
                     }
                 }
             } else {
-                isSearchFocused = false
+                focusState.isSearchFocused = false
+                focusState.isModalTextFocused = false
                 dragState.endDrag()
+            }
+        }
+        .onChange(of: hasActiveModal) { _, active in
+            if active {
+                focusState.isSearchFocused = false
+            } else {
+                focusState.isModalTextFocused = false
             }
         }
     }
@@ -840,18 +851,24 @@ struct LaunchpadView: View {
                     .font(.system(size: 17, weight: .regular))
                     .foregroundColor(.secondary)
 
-                TextField(L10n.searchPlaceholder, text: $state.searchText)
-                    .textFieldStyle(.plain)
-                    .focusEffectDisabled(true)
-                    .font(.system(size: 17))
-                    .foregroundColor(.primary)
-                    .focused($isSearchFocused)
-                    .onSubmit {
+                NoAutoFillTextField(
+                    placeholder: L10n.searchPlaceholder,
+                    text: $state.searchText,
+                    isFocused: $focusState.isSearchFocused,
+                    isFocusable: state.isAppearing && !hasActiveModal,
+                    font: .systemFont(ofSize: 17),
+                    textColor: .labelColor,
+                    placeholderColor: .placeholderTextColor,
+                    onSubmit: {
                         let matches = store.searchApps(query: state.searchText)
                         if let first = matches.first {
                             onLaunchApp(first)
                         }
+                    },
+                    onPageDelta: { delta in
+                        OverlayWindowController.shared.stepPage(delta: delta)
                     }
+                )
 
                 if !state.searchText.isEmpty {
                     Button {
@@ -950,18 +967,24 @@ struct LaunchpadView: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.white.opacity(0.78))
 
-            TextField(L10n.searchPlaceholder, text: $state.searchText)
-                .textFieldStyle(.plain)
-                .focusEffectDisabled(true)
-                .font(.system(size: 15))
-                .foregroundColor(.white)
-                .focused($isSearchFocused)
-                .onSubmit {
+            NoAutoFillTextField(
+                placeholder: L10n.searchPlaceholder,
+                text: $state.searchText,
+                isFocused: $focusState.isSearchFocused,
+                isFocusable: state.isAppearing && !hasActiveModal,
+                font: .systemFont(ofSize: 15),
+                textColor: .white,
+                placeholderColor: NSColor.white.withAlphaComponent(0.45),
+                onSubmit: {
                     let matches = store.searchApps(query: state.searchText)
                     if let first = matches.first {
                         onLaunchApp(first)
                     }
+                },
+                onPageDelta: { delta in
+                    OverlayWindowController.shared.stepPage(delta: delta)
                 }
+            )
 
             if !state.searchText.isEmpty {
                 Button {
@@ -1648,24 +1671,27 @@ struct LaunchpadView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
 
-            TextField(L10n.folderNamePlaceholder, text: $renameState.text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .foregroundColor(.white)
-                .focused($isModalTextFocused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.14))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
-                        )
-                )
-                .onSubmit {
+            NoAutoFillTextField(
+                placeholder: L10n.folderNamePlaceholder,
+                text: $renameState.text,
+                isFocused: $focusState.isModalTextFocused,
+                font: .systemFont(ofSize: 15),
+                textColor: .white,
+                placeholderColor: NSColor.white.withAlphaComponent(0.45),
+                onSubmit: {
                     confirmCreateFolder(apps: apps)
                 }
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+            )
 
             Text(L10n.createFolderHint)
                 .font(.system(size: 11.5))
@@ -1698,7 +1724,7 @@ struct LaunchpadView: View {
         )
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isModalTextFocused = true
+                focusState.isModalTextFocused = true
             }
         }
     }
@@ -1720,25 +1746,28 @@ struct LaunchpadView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
 
-            TextField(L10n.folderNamePlaceholder, text: $renameState.text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .foregroundColor(.white)
-                .focused($isModalTextFocused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.14))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
-                        )
-                )
-                .onSubmit {
+            NoAutoFillTextField(
+                placeholder: L10n.folderNamePlaceholder,
+                text: $renameState.text,
+                isFocused: $focusState.isModalTextFocused,
+                font: .systemFont(ofSize: 15),
+                textColor: .white,
+                placeholderColor: NSColor.white.withAlphaComponent(0.45),
+                onSubmit: {
                     store.renameFolder(folderID: folder.id, newName: renameState.text)
                     state.renamingFolder = nil
                 }
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+            )
 
             HStack(spacing: 12) {
                 Spacer()
@@ -1767,7 +1796,7 @@ struct LaunchpadView: View {
         )
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isModalTextFocused = true
+                focusState.isModalTextFocused = true
             }
         }
     }
@@ -1784,25 +1813,28 @@ struct LaunchpadView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
 
-            TextField(app.name, text: $renameState.text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .foregroundColor(.white)
-                .focused($isModalTextFocused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.14))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
-                        )
-                )
-                .onSubmit {
+            NoAutoFillTextField(
+                placeholder: app.name,
+                text: $renameState.text,
+                isFocused: $focusState.isModalTextFocused,
+                font: .systemFont(ofSize: 15),
+                textColor: .white,
+                placeholderColor: NSColor.white.withAlphaComponent(0.45),
+                onSubmit: {
                     store.renameApp(app, to: renameState.text)
                     state.renamingApp = nil
                 }
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+            )
 
             Text(L10n.renameAppHint)
                 .font(.system(size: 11.5))
@@ -1845,7 +1877,7 @@ struct LaunchpadView: View {
         )
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isModalTextFocused = true
+                focusState.isModalTextFocused = true
             }
         }
     }
@@ -2893,6 +2925,7 @@ private struct FloatingDraggedTileOverlay: View {
 private final class FolderEditState: ObservableObject {
     @Published var folderName: String = ""
     @Published var isEditingTitle = false
+    @Published var isTitleFocused = false
 }
 
 /// Handles dragging an app from inside an open folder out onto the blurred backdrop.
@@ -3163,7 +3196,6 @@ private struct FolderModalView: View {
     let onRequestUninstall: (AppItem) -> Void
 
     @StateObject private var editState = FolderEditState()
-    @FocusState private var isTitleFocused: Bool
 
     private var isTitleEditable: Bool {
         state.isJiggleMode || editState.isEditingTitle
@@ -3182,27 +3214,30 @@ private struct FolderModalView: View {
         VStack(spacing: isWindowMode ? 14 : 20) {
             ZStack {
                 if isTitleEditable {
-                    TextField(L10n.folderNamePlaceholder, text: $editState.folderName)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: isWindowMode ? 19 : 22, weight: .semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .focused($isTitleFocused)
-                        .onSubmit {
+                    NoAutoFillTextField(
+                        placeholder: L10n.folderNamePlaceholder,
+                        text: $editState.folderName,
+                        isFocused: $editState.isTitleFocused,
+                        font: .systemFont(ofSize: isWindowMode ? 19 : 22, weight: .semibold),
+                        textColor: .white,
+                        placeholderColor: NSColor.white.withAlphaComponent(0.45),
+                        alignment: .center,
+                        onSubmit: {
                             commitFolderName()
-                            isTitleFocused = false
+                            editState.isTitleFocused = false
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.white.opacity(0.18))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
-                                )
-                        )
-                        .frame(width: isWindowMode ? 220 : 260)
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.white.opacity(0.18))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
+                            )
+                    )
+                    .frame(width: isWindowMode ? 220 : 260)
                 } else {
                     Text(folder.name)
                         .font(.system(size: isWindowMode ? 20 : 24, weight: .semibold))
@@ -3211,7 +3246,7 @@ private struct FolderModalView: View {
                             editState.folderName = folder.name
                             editState.isEditingTitle = true
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                                isTitleFocused = true
+                                editState.isTitleFocused = true
                             }
                         }
                 }
@@ -3226,14 +3261,14 @@ private struct FolderModalView: View {
                         .onTapGesture {
                             if state.isJiggleMode {
                                 commitFolderName()
-                                isTitleFocused = false
+                                editState.isTitleFocused = false
                                 withAnimation(.easeOut(duration: 0.18)) {
                                     state.isJiggleMode = false
                                     state.selectedAppPathsForFolder = []
                                 }
                             } else if editState.isEditingTitle {
                                 commitFolderName()
-                                isTitleFocused = false
+                                editState.isTitleFocused = false
                             }
                         }
 
@@ -3291,7 +3326,7 @@ private struct FolderModalView: View {
                 editState.isEditingTitle = state.autoFocusFolderTitle
                 state.autoFocusFolderTitle = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    isTitleFocused = true
+                    editState.isTitleFocused = true
                 }
             }
         }
@@ -3299,11 +3334,11 @@ private struct FolderModalView: View {
             if active {
                 editState.folderName = folder.name
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                    isTitleFocused = true
+                    editState.isTitleFocused = true
                 }
             } else {
                 commitFolderName()
-                isTitleFocused = false
+                editState.isTitleFocused = false
             }
         }
         .onDisappear {

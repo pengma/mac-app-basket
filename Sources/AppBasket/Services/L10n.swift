@@ -148,13 +148,6 @@ enum L10n {
     static var globalShortcut: String { t("快捷键", "Shortcut") }
     static var shortcutNone: String { t("关闭", "Off") }
 
-    static var hotCorner: String { t("触发角", "Hot Corner") }
-    static var cornerOff: String { t("关", "Off") }
-    static var cornerTopLeft: String { t("左上角", "Top Left") }
-    static var cornerTopRight: String { t("右上角", "Top Right") }
-    static var cornerBottomLeft: String { t("左下角", "Bottom Left") }
-    static var cornerBottomRight: String { t("右下角", "Bottom Right") }
-
     static var menuBarIcon: String { t("菜单栏图标", "Menu Bar Icon") }
     static var menuBarGrid: String { t("网格图标", "Grid Icon") }
     static var menuBarBasket: String { t("篮子图标", "Basket Icon") }

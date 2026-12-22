@@ -69,6 +69,16 @@ private final class LaunchpadPanel: NSPanel {
         if let textView = editor as? NSTextView {
             textView.drawsBackground = false
             textView.backgroundColor = .clear
+            textView.isAutomaticTextCompletionEnabled = false
+            textView.isAutomaticSpellingCorrectionEnabled = false
+            textView.isContinuousSpellCheckingEnabled = false
+            textView.isGrammarCheckingEnabled = false
+            textView.isAutomaticQuoteSubstitutionEnabled = false
+            textView.isAutomaticDashSubstitutionEnabled = false
+            textView.isAutomaticTextReplacementEnabled = false
+            if #available(macOS 15.1, *) {
+                textView.writingToolsBehavior = .none
+            }
         }
         return editor
     }

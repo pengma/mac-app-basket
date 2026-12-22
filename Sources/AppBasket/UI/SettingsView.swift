@@ -192,15 +192,6 @@ struct SettingsView: View {
                             .frame(width: 44, alignment: .trailing)
                     }
                 }
-
-                Picker(L10n.hotCorner, selection: $store.config.hotCorner) {
-                    ForEach(HotCornerOption.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                .onChange(of: store.config.hotCorner) { _, newCorner in
-                    HotCornerManager.shared.corner = newCorner
-                }
             }
 
             Section(L10n.sectionAppearance) {
@@ -425,7 +416,7 @@ struct SettingsView: View {
     // MARK: - About Tab
 
     private var aboutTab: some View {
-        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.3"
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.4"
         let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return VStack(spacing: 14) {
             Spacer()

@@ -161,26 +161,6 @@ enum BrowseStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum HotCornerOption: String, Codable, CaseIterable, Identifiable {
-    case off
-    case topLeft
-    case topRight
-    case bottomLeft
-    case bottomRight
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .off: return L10n.cornerOff
-        case .topLeft: return L10n.cornerTopLeft
-        case .topRight: return L10n.cornerTopRight
-        case .bottomLeft: return L10n.cornerBottomLeft
-        case .bottomRight: return L10n.cornerBottomRight
-        }
-    }
-}
-
 enum MenuBarIconStyle: String, Codable, CaseIterable, Identifiable {
     case grid
     case basket
@@ -262,7 +242,6 @@ struct PinchPadConfig: Codable, Equatable {
     var sortOption: SortOption = .custom
     var displayMode: DisplayMode = .fullscreen
     var browseStyle: BrowseStyle = .paged
-    var hotCorner: HotCornerOption = .off
     var menuBarIconStyle: MenuBarIconStyle = .grid
     var dockMenuMode: DockMenuMode = .allApps
     var lastPage: Int = 0
@@ -295,7 +274,6 @@ struct PinchPadConfig: Codable, Equatable {
         sortOption = try c.decodeIfPresent(SortOption.self, forKey: .sortOption) ?? .custom
         displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .fullscreen
         browseStyle = try c.decodeIfPresent(BrowseStyle.self, forKey: .browseStyle) ?? .paged
-        hotCorner = try c.decodeIfPresent(HotCornerOption.self, forKey: .hotCorner) ?? .off
         menuBarIconStyle = try c.decodeIfPresent(MenuBarIconStyle.self, forKey: .menuBarIconStyle) ?? .grid
         dockMenuMode = try c.decodeIfPresent(DockMenuMode.self, forKey: .dockMenuMode) ?? .allApps
         lastPage = try c.decodeIfPresent(Int.self, forKey: .lastPage) ?? 0

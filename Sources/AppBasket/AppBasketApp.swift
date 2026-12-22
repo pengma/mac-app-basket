@@ -131,13 +131,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         hotkeyMgr.apply(option: store.config.shortcutOption)
 
-        // Configure Hot Corner
-        let cornerMgr = HotCornerManager.shared
-        cornerMgr.onTrigger = {
-            OverlayWindowController.shared.toggle()
-        }
-        cornerMgr.corner = store.config.hotCorner
-
         // Configure Dock Right-Click Rich Icon Menu (only installs global right-click tap when enabled & Dock icon visible)
         let dockMenuMgr = DockRightClickManager.shared
         let shouldRunDockTap = (store.config.dockMenuMode == .allApps && store.config.showDockIcon)
@@ -213,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         performCleanTeardown()
     }
 
-    /// Cleanly restores all macOS system hooks (trackpad, hotkeys, hot corners, status bar) without crashes.
+    /// Cleanly restores all macOS system hooks (trackpad, hotkeys, status bar) without crashes.
     /// Watches our own .app bundle path so if the user moves App Basket.app to Trash while running,
     /// we automatically remove its pinned Dock icon, unregister Login Item, and quit cleanly.
     private func startWatchingOwnAppBundle() {
@@ -267,7 +260,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         PermissionManager.shared.stopPolling()
         TrackpadGestureManager.shared.shutdown()
         GlobalHotkeyManager.shared.unregister()
-        HotCornerManager.shared.stop()
         DockRightClickManager.shared.onRightClickDockIcon = nil
         DockRightClickManager.shared.stop()
 
