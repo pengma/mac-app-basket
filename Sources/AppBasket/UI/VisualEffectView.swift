@@ -58,7 +58,10 @@ final class WallpaperCache: ObservableObject {
     private var inFlightKey: CacheKey?
     private var refreshGeneration: Int = 0
     private var lastScreen: NSScreen?
+    private var needsValidation: Bool = true
+    private var lastValidatedTime: TimeInterval = 0
     private var pendingRefreshWorkItem: DispatchWorkItem?
+    private var pendingValidationWorkItem: DispatchWorkItem?
     private var storeDirWatcher: DispatchSourceFileSystemObject?
     private var storeDirFD: Int32 = -1
     private var pendingReadyCallbacks: [() -> Void] = []
@@ -139,6 +142,7 @@ final class WallpaperCache: ObservableObject {
     }
 
     private func scheduleRefresh(delay: TimeInterval) {
+        needsValidation = true
         // Skip background wallpaper disk I/O & GPU blur when Window mode is active
         guard LayoutStore.shared.config.displayMode == .fullscreen else { return }
         pendingRefreshWorkItem?.cancel()
@@ -152,11 +156,40 @@ final class WallpaperCache: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    /// Zero-cost fast path for routine overlay opens: skips synchronous CGSCopyManagedDisplaySpaces IPC
+    /// and Index.plist stat() when the cached wallpaper for this screen was recently validated and no
+    /// Space/display/theme/wallpaper-store notification invalidated it.
+    func refreshIfNeeded(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first) {
+        guard let screen else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let sameScreen = (lastScreen != nil) && ((lastScreen === screen) || (Self.displayUUID(for: screen) == cachedKey?.screenUUID))
+        if !needsValidation && cachedKey != nil && sameScreen && (now - lastValidatedTime) < 60.0 {
+            return
+        }
+        if currentImage != nil && sameScreen {
+            // Already have a valid blurred wallpaper for this display: defer validation well past the
+            // open animation (500ms) so show() never stalls mid-frame on CGSCopyManagedDisplaySpaces or stat().
+            pendingValidationWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    self?.pendingValidationWorkItem = nil
+                    self?.refresh(for: screen)
+                }
+            }
+            pendingValidationWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: work)
+        } else {
+            refresh(for: screen)
+        }
+    }
+
     func prewarm(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first, onReady: (() -> Void)? = nil) {
         refresh(for: screen, onReady: onReady)
     }
 
     func refresh(for screen: NSScreen? = NSScreen.main ?? NSScreen.screens.first, onReady: (() -> Void)? = nil) {
+        pendingValidationWorkItem?.cancel()
+        pendingValidationWorkItem = nil
         guard let screen else {
             onReady?()
             return
@@ -166,6 +199,8 @@ final class WallpaperCache: ObservableObject {
         let indexURL = Self.wallpaperIndexPlistURL
         let hasIndexPlist = FileManager.default.fileExists(atPath: indexURL.path)
         let key = buildCacheKey(for: screen, indexURL: indexURL, hasIndexPlist: hasIndexPlist)
+        lastValidatedTime = ProcessInfo.processInfo.systemUptime
+        needsValidation = false
         if cachedKey == key {
             onReady?()
             return

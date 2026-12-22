@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var permissionWindow: NSWindow?
     private var bundleWatchSource: DispatchSourceFileSystemObject?
     private var bundleWatchFD: Int32 = -1
+    private var activityToken: NSObjectProtocol?
     private var isTearingDown = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -66,6 +67,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setupApplicationMainMenu()
         setupMenuBar()
         startWatchingOwnAppBundle()
+
+        // Prevent macOS App Nap from throttling main-queue wakeup latency when the overlay is hidden
+        // (uses 0% idle CPU and still allows normal system idle sleep).
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Instant trackpad pinch gesture response while overlay is hidden"
+        )
 
         // Track launches from Dock/Spotlight/Finder so "Last Used" and "Usage Frequency" stay accurate
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -193,11 +201,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if AXIsProcessTrusted() {
-            let cfg = LayoutStore.shared.config
-            if cfg.dockMenuMode == .allApps && cfg.showDockIcon {
-                DockRightClickManager.shared.start()
-            }
+        ensureAccessibilityEventTapsIfNeeded()
+    }
+
+    private func ensureAccessibilityEventTapsIfNeeded() {
+        let cfg = LayoutStore.shared.config
+        let needDockTap = (cfg.dockMenuMode == .allApps && cfg.showDockIcon && !DockRightClickManager.shared.isEventTapActive)
+        let needGestureTap = ((cfg.trackpadGestureMode == .fourOrFiveFingerPinch || cfg.trackpadGestureMode == .fiveFingerPinch)
+            && !TrackpadGestureManager.shared.isEventTapActive)
+        guard needDockTap || needGestureTap else { return }
+        guard AXIsProcessTrusted() else { return }
+        if needDockTap {
+            DockRightClickManager.shared.start()
+        }
+        if needGestureTap {
             TrackpadGestureManager.shared.ensureEventTapStarted()
         }
     }
@@ -255,6 +272,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         bundleWatchSource?.cancel()
         bundleWatchSource = nil
+
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
 
         OverlayWindowController.shared.hideImmediately()
         PermissionManager.shared.stopPolling()
@@ -581,9 +603,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if permissionWindow?.isVisible == true {
             permissionWindow?.level = targetLevel
         }
-        if overlayVisible && AXIsProcessTrusted() {
-            DockRightClickManager.shared.start()
-            TrackpadGestureManager.shared.ensureEventTapStarted()
+        if overlayVisible {
+            ensureAccessibilityEventTapsIfNeeded()
         }
     }
 

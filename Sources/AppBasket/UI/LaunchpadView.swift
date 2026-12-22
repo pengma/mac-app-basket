@@ -492,8 +492,48 @@ private final class RenameDialogState: ObservableObject {
 
 @MainActor
 private final class LaunchpadFocusState: ObservableObject {
+    static let shared = LaunchpadFocusState()
     @Published var isSearchFocused: Bool = false
     @Published var isModalTextFocused: Bool = false
+    var pendingFocusWorkItem: DispatchWorkItem?
+}
+
+/// Isolates focus-state observation so toggling search/modal focus NEVER re-renders LaunchpadView.body
+/// or its 100+ icon tiles mid-animation.
+private struct IsolatedNoAutoFillTextField: View {
+    @ObservedObject var focusState: LaunchpadFocusState
+    let focusKeyPath: ReferenceWritableKeyPath<LaunchpadFocusState, Bool>
+    let placeholder: String
+    @Binding var text: String
+    var isFocusable: Bool = true
+    var font: NSFont = .systemFont(ofSize: 15)
+    var textColor: NSColor = .white
+    var placeholderColor: NSColor = NSColor.white.withAlphaComponent(0.45)
+    var alignment: NSTextAlignment = .natural
+    var onSubmit: (() -> Void)? = nil
+    var onPageDelta: ((Int) -> Void)? = nil
+
+    var body: some View {
+        NoAutoFillTextField(
+            placeholder: placeholder,
+            text: $text,
+            isFocused: Binding(
+                get: { focusState[keyPath: focusKeyPath] },
+                set: { newValue in
+                    if focusState[keyPath: focusKeyPath] != newValue {
+                        focusState[keyPath: focusKeyPath] = newValue
+                    }
+                }
+            ),
+            isFocusable: isFocusable,
+            font: font,
+            textColor: textColor,
+            placeholderColor: placeholderColor,
+            alignment: alignment,
+            onSubmit: onSubmit,
+            onPageDelta: onPageDelta
+        )
+    }
 }
 
 struct LaunchpadView: View {
@@ -507,11 +547,12 @@ struct LaunchpadView: View {
     let onRestartApp: () -> Void
     let onQuitApp: () -> Void
 
-    // Held as plain reference (not @ObservedObject/@StateObject) so 120Hz drag hover updates NEVER re-render LaunchpadView.body
+    // Held as plain references (not @ObservedObject/@StateObject) so 120Hz drag hover and focus toggles
+    // NEVER re-render LaunchpadView.body or rebuild 100+ tiles mid-animation.
     private let dragState = LaunchpadDragState.shared
+    private let focusState = LaunchpadFocusState.shared
     private let pagerDragController = NativePagedDragController()
     @StateObject private var renameState = RenameDialogState()
-    @StateObject private var focusState = LaunchpadFocusState()
 
     private var isWindowMode: Bool {
         store.config.displayMode == .window
@@ -678,6 +719,7 @@ struct LaunchpadView: View {
                             performSmartUninstall(app: app, urls: selectedURLs)
                         }
                     )
+                    .id(app.bundlePath)
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
                     .zIndex(25)
                 }
@@ -698,12 +740,16 @@ struct LaunchpadView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: state.isAppearing) { _, appearing in
+            focusState.pendingFocusWorkItem?.cancel()
+            focusState.pendingFocusWorkItem = nil
             if appearing {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                let work = DispatchWorkItem {
                     if state.isAppearing && !hasActiveModal {
                         focusState.isSearchFocused = true
                     }
                 }
+                focusState.pendingFocusWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
             } else {
                 focusState.isSearchFocused = false
                 focusState.isModalTextFocused = false
@@ -803,7 +849,7 @@ struct LaunchpadView: View {
             .animation(
                 state.isAppearing
                     ? .spring(response: 0.26, dampingFraction: 0.88)
-                    : .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.26),
+                    : .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.20),
                 value: state.isAppearing
             )
             .zIndex(20)
@@ -824,7 +870,7 @@ struct LaunchpadView: View {
                     .animation(
                         state.isAppearing
                             ? .spring(response: 0.26, dampingFraction: 0.88)
-                            : .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.24),
+                            : .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.19),
                         value: state.isAppearing
                     )
             } else {
@@ -851,10 +897,11 @@ struct LaunchpadView: View {
                     .font(.system(size: 17, weight: .regular))
                     .foregroundColor(.secondary)
 
-                NoAutoFillTextField(
+                IsolatedNoAutoFillTextField(
+                    focusState: focusState,
+                    focusKeyPath: \.isSearchFocused,
                     placeholder: L10n.searchPlaceholder,
                     text: $state.searchText,
-                    isFocused: $focusState.isSearchFocused,
                     isFocusable: state.isAppearing && !hasActiveModal,
                     font: .systemFont(ofSize: 17),
                     textColor: .labelColor,
@@ -967,10 +1014,11 @@ struct LaunchpadView: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.white.opacity(0.78))
 
-            NoAutoFillTextField(
+            IsolatedNoAutoFillTextField(
+                focusState: focusState,
+                focusKeyPath: \.isSearchFocused,
                 placeholder: L10n.searchPlaceholder,
                 text: $state.searchText,
-                isFocused: $focusState.isSearchFocused,
                 isFocusable: state.isAppearing && !hasActiveModal,
                 font: .systemFont(ofSize: 15),
                 textColor: .white,
@@ -1005,6 +1053,12 @@ struct LaunchpadView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
         .frame(width: 400)
+        .contentShape(Capsule(style: .continuous))
+        .onTapGesture {
+            if state.isAppearing && !hasActiveModal {
+                focusState.isSearchFocused = true
+            }
+        }
         .background(
             // GPU-composited dark frosted capsule avoids NSGlassEffectView's 1-frame cold-launch white backing flash
             Capsule(style: .continuous)
@@ -1326,11 +1380,30 @@ struct LaunchpadView: View {
             let horizontalPadding: CGFloat = isWindowMode ? 28 : max(60, pageW * 0.068)
             let gridMaxWidth: CGFloat = isWindowMode ? .infinity : min(pageW, 1560)
 
+            let contentSignature: Int = {
+                var h = Hasher()
+                h.combine(store.layoutMutationCount)
+                h.combine(store.iconRefreshGeneration)
+                h.combine(store.config.gridDensity)
+                h.combine(store.config.sortOption)
+                h.combine(store.config.displayMode)
+                h.combine(state.isJiggleMode)
+                h.combine(state.selectedAppPathsForFolder)
+                h.combine(hasActiveModal)
+                h.combine(Int(pageW.rounded()))
+                h.combine(Int(pageH.rounded()))
+                h.combine(displayedPages.count)
+                return h.finalize()
+            }()
+            let activeAnimationToken = (state.isAppearing ? 1 : 0) | (state.isExiting ? 2 : 0)
+
             ZStack(alignment: .center) {
                 NativePagedContainer(
                     pageCount: displayedPages.count,
                     currentPage: safePage,
                     layoutRevision: store.layoutMutationCount,
+                    contentSignature: contentSignature,
+                    activeAnimationToken: activeAnimationToken,
                     isInteractionEnabled: !hasActiveModal,
                     dragController: pagerDragController,
                     onPageChanged: { newPage in
@@ -1465,7 +1538,7 @@ struct LaunchpadView: View {
             : (1.14 + min(0.08, radialDist * 0.02))
         let maxDist = hypot(centerCol, centerRow)
         let entryDelay = state.isAppearing ? Double(radialDist) * 0.0035 : 0.0
-        let exitDelay = isFullscreenExit ? Double(max(0, maxDist - radialDist)) * 0.007 : 0.0
+        let exitDelay = isFullscreenExit ? Double(max(0, maxDist - radialDist)) * 0.003 : 0.0
         let isVisible = state.isAppearing || !shouldAnimateEntry
 
         return GridEntryTile(
@@ -1548,7 +1621,7 @@ struct LaunchpadView: View {
                 ? (state.isAppearing
                     ? .spring(response: 0.25, dampingFraction: 0.88).delay(entryDelay)
                     : (isFullscreenExit
-                        ? .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.28).delay(exitDelay)
+                        ? .timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.20).delay(exitDelay)
                         : .easeIn(duration: 0.14)))
                 : nil,
             value: state.isAppearing
@@ -1671,10 +1744,11 @@ struct LaunchpadView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
 
-            NoAutoFillTextField(
+            IsolatedNoAutoFillTextField(
+                focusState: focusState,
+                focusKeyPath: \.isModalTextFocused,
                 placeholder: L10n.folderNamePlaceholder,
                 text: $renameState.text,
-                isFocused: $focusState.isModalTextFocused,
                 font: .systemFont(ofSize: 15),
                 textColor: .white,
                 placeholderColor: NSColor.white.withAlphaComponent(0.45),
@@ -1746,10 +1820,11 @@ struct LaunchpadView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
 
-            NoAutoFillTextField(
+            IsolatedNoAutoFillTextField(
+                focusState: focusState,
+                focusKeyPath: \.isModalTextFocused,
                 placeholder: L10n.folderNamePlaceholder,
                 text: $renameState.text,
-                isFocused: $focusState.isModalTextFocused,
                 font: .systemFont(ofSize: 15),
                 textColor: .white,
                 placeholderColor: NSColor.white.withAlphaComponent(0.45),
@@ -1813,10 +1888,11 @@ struct LaunchpadView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
 
-            NoAutoFillTextField(
+            IsolatedNoAutoFillTextField(
+                focusState: focusState,
+                focusKeyPath: \.isModalTextFocused,
                 placeholder: app.name,
                 text: $renameState.text,
-                isFocused: $focusState.isModalTextFocused,
                 font: .systemFont(ofSize: 15),
                 textColor: .white,
                 placeholderColor: NSColor.white.withAlphaComponent(0.45),

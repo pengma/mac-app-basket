@@ -35,6 +35,8 @@ struct UninstallCandidateItem: Identifiable, Hashable {
 
 enum AppActionService {
     /// Returns true if the app is a user-installed app that can be moved to Trash.
+    /// Pure in-memory check (avoids synchronous stat() syscalls per tile during SwiftUI layout);
+    /// `uninstallItems` validates on-disk existence before trashing.
     static func isUninstallable(_ app: AppItem) -> Bool {
         let path = app.bundlePath
         if path.hasPrefix("/System/") || path.hasPrefix("/usr/") {
@@ -45,7 +47,7 @@ enum AppActionService {
             || app.bundleIdentifier == "com.appbasket.app" {
             return false
         }
-        return FileManager.default.fileExists(atPath: path)
+        return !path.isEmpty
     }
 
     /// Scans the app bundle plus related Support Files and Caches for thorough clean uninstallation.
@@ -198,11 +200,18 @@ enum AppActionService {
         return total
     }
 
+    private static let byteFormatterLock = NSLock()
+    private static let byteFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useKB, .useMB, .useGB]
+        f.countStyle = .file
+        return f
+    }()
+
     static func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB, .useGB]
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
+        byteFormatterLock.lock()
+        defer { byteFormatterLock.unlock() }
+        return byteFormatter.string(fromByteCount: bytes)
     }
 
     private static func normalizedDockPath(from urlString: String) -> String? {
@@ -303,7 +312,7 @@ enum AppActionService {
         killProc.waitUntilExit()
     }
 
-    /// Opens Finder's native "Get Info" inspector window for the app.
+    /// Opens Finder's native "Get Info" inspector window for the app off the main thread.
     static func showGetInfo(_ app: AppItem) {
         let escapedPath = app.bundlePath
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -314,9 +323,11 @@ enum AppActionService {
             open information window of (POSIX file "\(escapedPath)" as alias)
         end tell
         """
-        if let appleScript = NSAppleScript(source: scriptSource) {
-            var errorInfo: NSDictionary?
-            appleScript.executeAndReturnError(&errorInfo)
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let appleScript = NSAppleScript(source: scriptSource) {
+                var errorInfo: NSDictionary?
+                appleScript.executeAndReturnError(&errorInfo)
+            }
         }
     }
 

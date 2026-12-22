@@ -6,10 +6,16 @@ import CoreServices
 final class LayoutStore: ObservableObject {
     static let shared = LayoutStore()
 
-    @Published var pages: [[GridEntry]] = []
+    @Published var pages: [[GridEntry]] = [] {
+        didSet {
+            layoutMutationCount &+= 1
+            invalidateDisplayCache()
+        }
+    }
     @Published private(set) var iconRefreshGeneration: Int = 0
     @Published var config: PinchPadConfig = PinchPadConfig() {
         didSet {
+            invalidateDisplayCache()
             guard !isLoadingConfig else { return }
             saveConfig()
             if oldValue.gridDensity != config.gridDensity {
@@ -26,6 +32,14 @@ final class LayoutStore: ObservableObject {
         }
     }
 
+    private var cachedDisplayedFlat: [GridEntry]?
+    private var cachedDisplayedPages: [[GridEntry]]?
+
+    private func invalidateDisplayCache() {
+        cachedDisplayedFlat = nil
+        cachedDisplayedPages = nil
+    }
+
     private var isLoadingConfig = false
     private var allScannedByPath: [String: AppItem] = [:]
     private var addedDateCache: [String: TimeInterval] = [:]
@@ -36,6 +50,7 @@ final class LayoutStore: ObservableObject {
     private var watchedDirectoryPaths: Set<String> = []
     private let watcherQueue = DispatchQueue(label: "com.appbasket.appdir.watcher", qos: .utility)
     private var pendingWatcherRescanWorkItem: DispatchWorkItem?
+    private var pendingDeferredScanWorkItem: DispatchWorkItem?
     private var recentlyAddedAppTimestamps: [String: TimeInterval] = [:]
     private var pendingIconRefreshWorkItems: [DispatchWorkItem] = []
     private var backgroundScanGeneration: Int = 0
@@ -156,6 +171,8 @@ final class LayoutStore: ObservableObject {
                 self.spotlightLastUsedCache = finalLastUsed
                 self.spotlightUseCountCache = finalUseCount
                 if changed {
+                    self.invalidateDisplayCache()
+                    self.layoutMutationCount &+= 1
                     self.objectWillChange.send()
                 }
             }
@@ -283,9 +300,14 @@ final class LayoutStore: ObservableObject {
     }
 
     func displayedFlatEntries() -> [GridEntry] {
+        if let cached = cachedDisplayedFlat {
+            return cached
+        }
         let option = config.sortOption
         if option == .custom {
-            return pages.flatMap { $0 }
+            let flat = pages.flatMap { $0 }
+            cachedDisplayedFlat = flat
+            return flat
         }
 
         let flat: [GridEntry] = pages.flatMap { $0 }.map { entry in
@@ -298,27 +320,28 @@ final class LayoutStore: ObservableObject {
             }
         }
 
+        let sorted: [GridEntry]
         switch option {
         case .custom:
-            return flat
+            sorted = flat
         case .nameAsc:
-            return flat.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
+            sorted = flat.sorted { PinyinSort.isAscending(displayName(for: $0), displayName(for: $1)) }
         case .nameDesc:
-            return flat.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
+            sorted = flat.sorted { PinyinSort.isDescending(displayName(for: $0), displayName(for: $1)) }
         case .dateAddedDesc:
-            return flat.sorted {
+            sorted = flat.sorted {
                 let t0 = addedTimestamp(for: $0), t1 = addedTimestamp(for: $1)
                 if t0 != t1 { return t0 > t1 }
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .dateAddedAsc:
-            return flat.sorted {
+            sorted = flat.sorted {
                 let t0 = addedTimestamp(for: $0), t1 = addedTimestamp(for: $1)
                 if t0 != t1 { return t0 < t1 }
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .lastUsedDesc:
-            return flat.sorted {
+            sorted = flat.sorted {
                 let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
                 if t0 != t1 { return t0 > t1 }
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
@@ -326,7 +349,7 @@ final class LayoutStore: ObservableObject {
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .lastUsedAsc:
-            return flat.sorted {
+            sorted = flat.sorted {
                 let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
                 if t0 != t1 { return t0 < t1 }
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
@@ -334,7 +357,7 @@ final class LayoutStore: ObservableObject {
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .mostUsedDesc:
-            return flat.sorted {
+            sorted = flat.sorted {
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
                 if c0 != c1 { return c0 > c1 }
                 let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
@@ -342,7 +365,7 @@ final class LayoutStore: ObservableObject {
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         case .mostUsedAsc:
-            return flat.sorted {
+            sorted = flat.sorted {
                 let c0 = usageCount(for: $0), c1 = usageCount(for: $1)
                 if c0 != c1 { return c0 < c1 }
                 let t0 = lastUsedTimestamp(for: $0), t1 = lastUsedTimestamp(for: $1)
@@ -350,13 +373,20 @@ final class LayoutStore: ObservableObject {
                 return PinyinSort.isAscending(displayName(for: $0), displayName(for: $1))
             }
         }
+        cachedDisplayedFlat = sorted
+        return sorted
     }
 
     func displayedPages() -> [[GridEntry]] {
         if config.sortOption == .custom {
             return pages.isEmpty ? [[]] : pages
         }
-        return chunk(displayedFlatEntries(), capacity: config.gridDensity.pageCapacity)
+        if let cached = cachedDisplayedPages {
+            return cached
+        }
+        let result = chunk(displayedFlatEntries(), capacity: config.gridDensity.pageCapacity)
+        cachedDisplayedPages = result
+        return result
     }
 
     /// Compacts sparse pages into full pages while preserving order and folders.
@@ -392,6 +422,7 @@ final class LayoutStore: ObservableObject {
         } else {
             config.customNames[app.bundlePath] = trimmed
         }
+        layoutMutationCount &+= 1
         objectWillChange.send()
     }
 
@@ -662,11 +693,9 @@ final class LayoutStore: ObservableObject {
     }
 
     /// Scans installed apps off the main thread and updates pages only when apps were added, removed, or renamed.
-    /// Throttled to at most once per 30s on routine opens (kqueue directory watchers pass `force: true` for instant updates).
+    /// Throttled to at most once per 30s on routine opens and deferred 500ms past the open animation so
+    /// periodic rescans never cause frame hitches during 4-finger pinch opens (kqueue watchers pass `force: true`).
     func refreshInstalledAppsInBackground(force: Bool = false) {
-        // Also attach watchers for any user Applications folders created after launch
-        startDirectoryWatchers()
-
         // Refresh any recently installed apps in case their copy just completed before the user opened the overlay
         if !recentlyAddedAppTimestamps.isEmpty {
             invalidateRecentlyAddedIcons()
@@ -677,11 +706,31 @@ final class LayoutStore: ObservableObject {
             return
         }
         lastBackgroundScanTime = now
+        pendingDeferredScanWorkItem?.cancel()
+        pendingDeferredScanWorkItem = nil
+
+        if force {
+            executeBackgroundAppScan()
+        } else {
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    self?.pendingDeferredScanWorkItem = nil
+                    self?.executeBackgroundAppScan()
+                }
+            }
+            pendingDeferredScanWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: work)
+        }
+    }
+
+    private func executeBackgroundAppScan() {
+        // Attach watchers for any user Applications folders created after launch (throttled with scan)
+        startDirectoryWatchers()
 
         backgroundScanGeneration &+= 1
         let gen = backgroundScanGeneration
 
-        Task.detached(priority: .userInitiated) {
+        Task.detached(priority: .utility) {
             let scanned = AppScanner.scanAllApps()
             await MainActor.run { [weak self] in
                 guard let self, self.backgroundScanGeneration == gen else { return }

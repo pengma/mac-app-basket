@@ -6,10 +6,10 @@ final class IconCache {
     private let menuCache = NSCache<NSString, NSImage>()
 
     private init() {
-        cache.countLimit = 180
-        cache.totalCostLimit = 18 * 1024 * 1024 // 18 MB cap for 2x grid icons
-        menuCache.countLimit = 220
-        menuCache.totalCostLimit = 2 * 1024 * 1024 // 2 MB cap for 16pt menu icons
+        cache.countLimit = 400
+        cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB cap so 100-300+ apps never thrash NSCache on open/swipe
+        menuCache.countLimit = 400
+        menuCache.totalCostLimit = 4 * 1024 * 1024 // 4 MB cap for 16pt menu icons
     }
 
     func icon(for path: String, size: CGFloat = 108) -> NSImage {

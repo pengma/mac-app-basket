@@ -33,16 +33,16 @@ final class OverlayState: ObservableObject {
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
     func resetTransientState() {
-        searchText = ""
-        openFolderID = nil
-        autoFocusFolderTitle = false
-        isJiggleMode = false
-        selectedAppPathsForFolder = []
-        creatingFolderApps = nil
-        renamingFolder = nil
-        renamingApp = nil
-        uninstallingApp = nil
-        uninstallPermissionErrorApp = nil
+        if !searchText.isEmpty { searchText = "" }
+        if openFolderID != nil { openFolderID = nil }
+        if autoFocusFolderTitle { autoFocusFolderTitle = false }
+        if isJiggleMode { isJiggleMode = false }
+        if !selectedAppPathsForFolder.isEmpty { selectedAppPathsForFolder = [] }
+        if creatingFolderApps != nil { creatingFolderApps = nil }
+        if renamingFolder != nil { renamingFolder = nil }
+        if renamingApp != nil { renamingApp = nil }
+        if uninstallingApp != nil { uninstallingApp = nil }
+        if uninstallPermissionErrorApp != nil { uninstallPermissionErrorApp = nil }
     }
 
     func toggleSelectionForFolder(bundlePath: String) {
@@ -146,6 +146,7 @@ final class OverlayWindowController {
 
     private var panel: LaunchpadPanel?
     private var isVisible = false
+    private var isHideAnimating = false
     private var showGeneration: Int = 0
     private var screenshotMonitorTimer: Timer?
     private var screenshotMonitorIdleTicks: Int = 0
@@ -281,7 +282,7 @@ final class OverlayWindowController {
 
     /// Ensures macOS Screenshot HUD, post-capture floating thumbnail, AND the QuickLook/Markup editor
     /// opened when clicking the thumbnail always stay in front of App Basket.
-    private func adjustLevelForScreenshotUI() {
+    private func adjustLevelForScreenshotUI(forceWindowScan: Bool = false) {
         guard let panel else { return }
         let baseLevel: NSWindow.Level = (LayoutStore.shared.config.displayMode == .fullscreen)
             ? Self.overlayWindowLevel
@@ -289,12 +290,21 @@ final class OverlayWindowController {
 
         // If App Basket is no longer the active app (e.g., user clicked the screenshot thumbnail
         // and QuickLook/Markup editor took focus), stay strictly behind normal windows.
-        if !NSApp.isActive {
+        if isVisible && !NSApp.isActive {
             yieldBehindExternalWindows()
             return
         }
 
         let scApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.screencaptureui")
+        // Fast path: when macOS Screenshot UI is not running and we're not in an active screenshot
+        // monitor session, skip synchronous CGWindowListCopyWindowInfo WindowServer IPC completely.
+        guard forceWindowScan || !scApps.isEmpty || screenshotMonitorTimer != nil else {
+            if panel.level != baseLevel {
+                panel.level = baseLevel
+            }
+            return
+        }
+
         let scPIDs = Set(scApps.map { $0.processIdentifier })
         var minScreenshotLayer: Int? = nil
         if let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
@@ -352,10 +362,15 @@ final class OverlayWindowController {
             return
         }
 
+        let createdOrResized: Bool
         if panel == nil {
             createPanel(for: targetScreen)
+            createdOrResized = true
         } else if panel?.frame != targetScreen.frame {
             panel?.setFrame(targetScreen.frame, display: false)
+            createdOrResized = true
+        } else {
+            createdOrResized = false
         }
 
         guard let panel else { return }
@@ -366,13 +381,19 @@ final class OverlayWindowController {
         }
 
         let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
-        syncPanelAppearance()
+        let targetAppearance = isFullscreen ? NSAppearance(named: .darkAqua) : nil
+        if panel.appearance?.name != targetAppearance?.name {
+            panel.appearance = targetAppearance
+        }
+        let baseLevel: NSWindow.Level = isFullscreen ? Self.overlayWindowLevel : .floating
+        if panel.level != baseLevel {
+            panel.level = baseLevel
+        }
         if isFullscreen {
-            WallpaperCache.shared.refresh(for: targetScreen)
+            WallpaperCache.shared.refreshIfNeeded(for: targetScreen)
         }
 
         state.resetTransientState()
-        state.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         // Asynchronously detect newly installed / uninstalled apps without blocking the open animation
         LayoutStore.shared.refreshInstalledAppsInBackground()
         switch LayoutStore.shared.config.sortOption {
@@ -391,30 +412,64 @@ final class OverlayWindowController {
         showGeneration &+= 1
         let gen = showGeneration
 
-        // Commit the initial off-frame state before showing the panel
-        var noAnim = Transaction()
-        noAnim.disablesAnimations = true
-        withTransaction(noAnim) {
-            state.isExiting = false
-            state.isAppearing = false
+        let isInterruptingHide = isHideAnimating && panel.isVisible
+        isHideAnimating = false
+        let fadeDuration: TimeInterval = isFullscreen ? 0.14 : 0.12
+        let springResponse: Double = isFullscreen ? 0.24 : 0.21
+        let springDamping: Double = isFullscreen ? 0.88 : 0.86
+
+        if isInterruptingHide {
+            // Seamlessly reverse an in-flight exit animation without snapping alpha back to 0 or stalling layout
+            if state.isExiting {
+                var noAnim = Transaction()
+                noAnim.disablesAnimations = true
+                withTransaction(noAnim) {
+                    state.isExiting = false
+                }
+            }
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            isVisible = true
+            onVisibilityChanged?(true)
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = fadeDuration
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1.0
+            }
+            withAnimation(.spring(response: springResponse, dampingFraction: springDamping)) {
+                state.isAppearing = true
+            }
+            return
         }
-        panel.contentView?.layoutSubtreeIfNeeded()
+
+        // Commit the initial off-frame state before showing the panel (no-op if already settled)
+        if state.isExiting || state.isAppearing {
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                if state.isExiting { state.isExiting = false }
+                if state.isAppearing { state.isAppearing = false }
+            }
+        }
+        if createdOrResized {
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
 
         // Cancel any in-flight hide() alpha animation immediately so rapid close -> reopen never fights CA
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0
-            panel.animator().alphaValue = 0
+        if panel.alphaValue != 0 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().alphaValue = 0
+            }
+            panel.alphaValue = 0
         }
-        panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         isVisible = true
         onVisibilityChanged?(true)
 
         // Synchronize the WindowServer backdrop fade-in and SwiftUI open transition onto the same frame
-        let fadeDuration: TimeInterval = isFullscreen ? 0.15 : 0.13
-        let springResponse: Double = isFullscreen ? 0.25 : 0.22
-        let springDamping: Double = isFullscreen ? 0.88 : 0.86
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isVisible, self.showGeneration == gen, let panel = self.panel else { return }
             NSAnimationContext.runAnimationGroup { ctx in
@@ -483,25 +538,33 @@ final class OverlayWindowController {
         let gen = showGeneration
         let isFullscreen = (LayoutStore.shared.config.displayMode == .fullscreen)
         isVisible = false
+        isHideAnimating = true
         onVisibilityChanged?(false)
 
         if isFullscreen {
             // Launchpad-style outward scatter & gentle dissolve:
             // Set isExiting before flipping isAppearing so active-page icons use the wider radial burst curve,
-            // and delay the panel's alpha drop slightly so the outward expansion stays clearly visible.
+            // and keep exit crisp (~220ms) so consecutive pinch-in / pinch-out cycles stay instant.
             state.isExiting = true
-            withAnimation(.timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.28)) {
+            withAnimation(.timingCurve(0.22, 0.0, 0.36, 1.0, duration: 0.21)) {
                 state.isAppearing = false
             }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.30
+                ctx.duration = 0.22
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0.0, 0.85, 1.0)
                 panel.animator().alphaValue = 0
             }, completionHandler: { [weak self] in
                 Task { @MainActor in
                     guard let self, !self.isVisible, self.showGeneration == gen else { return }
+                    self.isHideAnimating = false
                     self.panel?.orderOut(nil)
-                    self.state.isExiting = false
+                    if self.state.isExiting {
+                        var noAnim = Transaction()
+                        noAnim.disablesAnimations = true
+                        withTransaction(noAnim) {
+                            self.state.isExiting = false
+                        }
+                    }
                     self.state.resetTransientState()
                 }
             })
@@ -517,6 +580,7 @@ final class OverlayWindowController {
             }, completionHandler: { [weak self] in
                 Task { @MainActor in
                     guard let self, !self.isVisible, self.showGeneration == gen else { return }
+                    self.isHideAnimating = false
                     self.panel?.orderOut(nil)
                     self.state.isExiting = false
                     self.state.resetTransientState()
@@ -537,7 +601,9 @@ final class OverlayWindowController {
             LayoutStore.shared.config.lastPage = state.currentPage
         }
         stopScreenshotMonitorTimer()
+        showGeneration &+= 1
         isVisible = false
+        isHideAnimating = false
         state.isExiting = false
         state.isAppearing = false
         panel?.orderOut(nil)

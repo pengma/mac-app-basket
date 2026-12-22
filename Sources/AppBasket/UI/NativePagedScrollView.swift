@@ -30,6 +30,8 @@ struct NativePagedContainer<PageContent: View>: NSViewRepresentable {
     let pageCount: Int
     let currentPage: Int
     let layoutRevision: Int
+    let contentSignature: Int
+    let activeAnimationToken: Int
     let isInteractionEnabled: Bool
     let dragController: NativePagedDragController
     let onPageChanged: (Int) -> Void
@@ -43,6 +45,8 @@ struct NativePagedContainer<PageContent: View>: NSViewRepresentable {
             pageCount: pageCount,
             currentPage: currentPage,
             layoutRevision: layoutRevision,
+            contentSignature: contentSignature,
+            activeAnimationToken: activeAnimationToken,
             isInteractionEnabled: isInteractionEnabled,
             pageBuilder: pageBuilder
         )
@@ -56,6 +60,8 @@ struct NativePagedContainer<PageContent: View>: NSViewRepresentable {
             pageCount: pageCount,
             currentPage: currentPage,
             layoutRevision: layoutRevision,
+            contentSignature: contentSignature,
+            activeAnimationToken: activeAnimationToken,
             isInteractionEnabled: isInteractionEnabled,
             pageBuilder: pageBuilder
         )
@@ -69,6 +75,10 @@ final class NativePagedHostView<PageContent: View>: NSView {
     private var hostingViews: [NSHostingView<PageContent>] = []
     private var currentPage: Int = 0
     private var lastLayoutRevision: Int = -1
+    private var lastContentSignature: Int = 0
+    private var lastActiveAnimationToken: Int = -1
+    private var lastRenderedActivePage: Int = -1
+    private var hasRenderedOnce: Bool = false
     private var isInteractionEnabled: Bool = true
     private var lastLayoutSize: NSSize = .zero
 
@@ -112,6 +122,8 @@ final class NativePagedHostView<PageContent: View>: NSView {
         pageCount: Int,
         currentPage targetPage: Int,
         layoutRevision: Int,
+        contentSignature: Int,
+        activeAnimationToken: Int,
         isInteractionEnabled: Bool,
         pageBuilder: (Int) -> PageContent
     ) {
@@ -120,11 +132,32 @@ final class NativePagedHostView<PageContent: View>: NSView {
         let clampedTarget = safeCount > 0 ? min(max(0, targetPage), safeCount - 1) : 0
         let countChanged = (hostingViews.count != safeCount)
         let layoutChanged = (layoutRevision != lastLayoutRevision)
+        let contentChanged = !hasRenderedOnce || countChanged || layoutChanged || (contentSignature != lastContentSignature) || (clampedTarget != lastRenderedActivePage)
+        let animChanged = (activeAnimationToken != lastActiveAnimationToken)
         lastLayoutRevision = layoutRevision
 
         // Avoid invalidating NSHostingViews mid-swipe / mid-spring when only our own
         // page indicator callback triggered a SwiftUI body pass (still allow live app-drag updates).
         if !countChanged && !layoutChanged && (isTrackingHorizontal || isAnimatingSpring) && clampedTarget == self.currentPage {
+            return
+        }
+
+        // Fast path: when nothing changed at all (e.g. unrelated state pulse), skip all hostingView updates.
+        if !contentChanged && !animChanged {
+            return
+        }
+
+        hasRenderedOnce = true
+        lastContentSignature = contentSignature
+        lastActiveAnimationToken = activeAnimationToken
+        lastRenderedActivePage = clampedTarget
+
+        if !contentChanged && animChanged {
+            // Only open/exit animation state changed: off-screen pages stay static (shouldAnimateEntry == false),
+            // so update ONLY the single visible active page instead of all pages (3x-5x faster open/exit).
+            if clampedTarget < hostingViews.count {
+                hostingViews[clampedTarget].rootView = pageBuilder(clampedTarget)
+            }
             return
         }
 

@@ -11,6 +11,13 @@ final class DockRightClickManager {
     var onRightClickDockIcon: ((NSPoint) -> Void)?
     var isEnabled: Bool = true
 
+    var isEventTapActive: Bool {
+        if let tap = eventTap, CFMachPortIsValid(tap) {
+            return true
+        }
+        return false
+    }
+
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private let systemWideElement = AXUIElementCreateSystemWide()
@@ -97,13 +104,14 @@ final class DockRightClickManager {
             return Unmanaged.passUnretained(event)
         }
 
-        guard type == .rightMouseDown, isEnabled, AXIsProcessTrusted() else {
+        guard type == .rightMouseDown, isEnabled else {
             return Unmanaged.passUnretained(event)
         }
 
         // Fast-path: ignore clicks outside any screen's Dock edge strip (bottom/left/right 150pt)
+        // BEFORE checking AXIsProcessTrusted() so 99% of system-wide right-clicks skip TCC IPC.
         let cgLoc = event.location
-        guard isNearAnyDockEdge(cgPoint: cgLoc) else {
+        guard isNearAnyDockEdge(cgPoint: cgLoc), AXIsProcessTrusted() else {
             return Unmanaged.passUnretained(event)
         }
 
